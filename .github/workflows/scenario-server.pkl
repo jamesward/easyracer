@@ -76,3 +76,9 @@ jobs {
     }
   }
 }
+
+output {
+  // the client workflows are triggered by `workflow_run` of the workflow named "scenario-server",
+  // and GitHubAction has no workflow name property, so add it after the generated header
+  text = super.text.replaceFirst("\n", "\nname: scenario-server\n")
+}

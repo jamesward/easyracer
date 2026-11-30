@@ -1,4 +1,5 @@
 # Generated file. DO NOT EDIT.
+name: scenario-server
 'on':
   push:
     branches:
