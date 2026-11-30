@@ -11,7 +11,7 @@ object EasyRacerServerSpec extends ZIOSpecDefault:
     test("Scenario1") {
       defer:
         val session = EasyRacerServer.Session.make[Unit]().run
-        val req = EasyRacerServer.scenario1(session)(Request.get(URL.empty))
+        val req = EasyRacerServer.scenario1("right", session)(Request.get(URL.empty))
         val winner = req.race(req).run
         val body = winner.body.asString.run
         assertTrue(body == "right")
@@ -20,7 +20,7 @@ object EasyRacerServerSpec extends ZIOSpecDefault:
     test("Scenario1 - Actual Server") {
       defer:
         val session = EasyRacerServer.Session.make[Unit]().run
-        Server.serve(Handler.fromFunctionZIO(EasyRacerServer.scenario1(session)).toRoutes).forkScoped.run
+        Server.serve(Handler.fromFunctionZIO(EasyRacerServer.scenario1("right", session)).toRoutes).forkScoped.run
         val server = ZIO.service[Server].run
         val port = server.port.run
         val url = ZIO.fromEither(URL.decode(s"http://localhost:$port/1")).run
@@ -34,10 +34,21 @@ object EasyRacerServerSpec extends ZIOSpecDefault:
       Scope.default,
     ),
 
+    test("Scenario9 parts") {
+      val default = EasyRacerServer.scenario9Parts(None)
+      val seeded = (1 to 200).map(i => s"seed-$i").map(seed => seed -> EasyRacerServer.scenario9Parts(Some(seed)))
+      assertTrue(
+        default == Seq("r", "i", "g", "h", "t"),
+        seeded.forall((seed, parts) => parts.mkString == EasyRacerServer.answer(Some(seed), 9)),
+        seeded.forall((_, parts) => parts.size >= 2 && parts.size <= 9 && parts.size != 5 && parts.forall(_.nonEmpty)),
+        seeded.map(_._2.size).toSet == Set(2, 3, 4, 6, 7, 8, 9),
+      )
+    },
+
     test("Scenario3 - Actual Server") {
       defer:
         val session = EasyRacerServer.Session.make[Unit]().run
-        Server.serve(Handler.fromFunctionZIO(EasyRacerServer.scenario3(session)).toRoutes).forkScoped.run
+        Server.serve(Handler.fromFunctionZIO(EasyRacerServer.scenario3("right", session)).toRoutes).forkScoped.run
         val server = ZIO.service[Server].run
         val port = server.port.run
         val url = ZIO.fromEither(URL.decode(s"http://localhost:$port/3")).run

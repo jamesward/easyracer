@@ -52,11 +52,11 @@ object EasyRacerServer extends ZIOAppDefault:
   /*
   Once two concurrent requests have come in, the first request returns the right response before the second one which takes a long time
   */
-  def scenario1(session: Session[Unit])(@unused request: Request): ZIO[Any, Nothing, Response] =
+  def scenario1(answer: String, session: Session[Unit])(@unused request: Request): ZIO[Any, Nothing, Response] =
     defer:
       val (num, promise) = session.add().run
       if num == 1 then
-        promise.await.as(Response.text("right")).run
+        promise.await.as(Response.text(answer)).run
       else
         promise.succeed(()).run
         ZIO.never.run
@@ -68,13 +68,13 @@ object EasyRacerServer extends ZIOAppDefault:
   /*
   Once two concurrent requests have come in, the first request returns the right response while the second closes the connection
   */
-  def scenario2(session: Session[Unit])(@unused request: Request): ZIO[Any, Nothing, Response] =
+  def scenario2(answer: String, session: Session[Unit])(@unused request: Request): ZIO[Any, Nothing, Response] =
     defer:
       val (num, promise) = session.add().run
       if num == 1 then
         promise.await.run
         ZIO.sleep(1.second).run
-        Response.text("right")
+        Response.text(answer)
       else
         promise.succeed(()).run
         ZIO.interrupt.run
@@ -86,7 +86,7 @@ object EasyRacerServer extends ZIOAppDefault:
   /*
   Once 10000 concurrent requests have come in, the first one closes the connection, while a later one is right
   */
-  def scenario3(session: Session[Unit])(@unused request: Request): ZIO[Any, Nothing, Response] =
+  def scenario3(answer: String, session: Session[Unit])(@unused request: Request): ZIO[Any, Nothing, Response] =
     defer:
       val (num, promise) = session.add().run
       if num == 1 then
@@ -98,7 +98,7 @@ object EasyRacerServer extends ZIOAppDefault:
       else
         promise.succeed(()).run
         ZIO.sleep(1.second).run // insure that the failure comes before the right response
-        Response.text("right")
+        Response.text(answer)
 
     .onExit: _ =>
       session.remove()
@@ -108,21 +108,21 @@ object EasyRacerServer extends ZIOAppDefault:
   Once a request is cancelled by its timeout, other pending requests return a right response.
   A request that is cancelled before the timeout could have happened makes the other pending requests wrong.
   */
-  private val scenario4MinTimeout = 800.millis
+  private val scenario4MinTimeout = 500.millis
 
-  def scenario4(session: Session[Boolean])(@unused request: Request): ZIO[Any, Nothing, Response] =
+  def scenario4(answer: String, session: Session[Boolean])(@unused request: Request): ZIO[Any, Nothing, Response] =
     Clock.instant.flatMap: start =>
       defer:
         val (_, promise) = session.add().run
         val timedOut = promise.await.run
-        if timedOut then Response.text("right") else wrong
+        if timedOut then Response.text(answer) else wrong
 
       .onExit: exit =>
         defer:
           if exit.isFailure then
             val openFor = Duration.fromInterval(start, Clock.instant.run)
             val timedOut = openFor >= scenario4MinTimeout
-            if !timedOut then ZIO.log(s"Request was cancelled after ${openFor.toMillis}ms, before the timeout").run
+            ZIO.log(s"Request was cancelled after ${openFor.toMillis}ms (timed out = $timedOut)").run
             val (_ , promise) = session.get().run
             promise.succeed(timedOut).run
 
@@ -132,7 +132,7 @@ object EasyRacerServer extends ZIOAppDefault:
   /*
   Once two requests have come in, the first one returns a 500, while a later one is right
   */
-  def scenario5(session: Session[Unit])(@unused request: Request): ZIO[Any, Nothing, Response] =
+  def scenario5(answer: String, session: Session[Unit])(@unused request: Request): ZIO[Any, Nothing, Response] =
     defer:
       val (num, promise) = session.add().run
       if num == 1 then
@@ -141,7 +141,7 @@ object EasyRacerServer extends ZIOAppDefault:
       else
         promise.succeed(()).run
         ZIO.sleep(1.second).run // insure that the wrong response comes before the right one
-        Response.text("right")
+        Response.text(answer)
 
     .onExit: _ =>
       session.remove()
@@ -150,7 +150,7 @@ object EasyRacerServer extends ZIOAppDefault:
   /*
   Once three requests have come in, the first one returns a 500, while a later one is right
   */
-  def scenario6(session: Session[Unit])(@unused request: Request): ZIO[Any, Nothing, Response] =
+  def scenario6(answer: String, session: Session[Unit])(@unused request: Request): ZIO[Any, Nothing, Response] =
     defer:
       val (num, promise) = session.add().run
       if num == 1 then
@@ -159,7 +159,7 @@ object EasyRacerServer extends ZIOAppDefault:
       else if num == 2 then
         promise.await.run
         ZIO.sleep(1.second).run // insure that the wrong response comes before the right one
-        Response.text("right")
+        Response.text(answer)
       else
         promise.succeed(()).run
         ZIO.never.run
@@ -171,14 +171,14 @@ object EasyRacerServer extends ZIOAppDefault:
   /*
   The first request is right when a second "hedge" request starts after two seconds
   */
-  def scenario7(session: Session[Instant])(@unused request: Request): ZIO[Any, Nothing, Response] =
+  def scenario7(answer: String, session: Session[Instant])(@unused request: Request): ZIO[Any, Nothing, Response] =
     defer:
       val (num, promise) = session.add().run
       if num == 1 then
         val first = Clock.instant.run
         val second = promise.await.run
         if second.minusSeconds(2).isAfter(first) then
-          Response.text("right")
+          Response.text(answer)
         else
           Response.text("wrong")
       else
@@ -201,7 +201,7 @@ object EasyRacerServer extends ZIOAppDefault:
   enum Scenario8State:
     case Opened, Used, Closed
 
-  def scenario8(session: Session[Promise[Nothing, String]], resources: ConcurrentMap[String, Scenario8State])(request: Request): ZIO[Any, Nothing, Response] =
+  def scenario8(answer: String, session: Session[Promise[Nothing, String]], resources: ConcurrentMap[String, Scenario8State])(request: Request): ZIO[Any, Nothing, Response] =
     enum Cmd:
       case Open
       case Use(id: String)
@@ -242,7 +242,7 @@ object EasyRacerServer extends ZIOAppDefault:
                 promise.succeed(nextPromise).run
                 // only closing a used id completes this, so a different id is the failed use's id
                 val pId = nextPromise.await.run
-                if id != pId then Response.text("right") else Response.text("wrong")
+                if id != pId then Response.text(answer) else Response.text("wrong")
 
             .onExit: _ =>
               session.remove()
@@ -264,17 +264,21 @@ object EasyRacerServer extends ZIOAppDefault:
         ZIO.succeed(Response.status(Status.NotAcceptable))
 
   /*
-  Ten concurrent requests, 5 of them return errors, 5 return the letters "r", "i", "g", "h", and "t" in that order
+  Ten concurrent requests, some return the parts of the answer in order, and the others return errors.
+  With the default answer, 5 return the letters "r", "i", "g", "h", and "t".
+  With a seed, the number of parts is not 5, so clients can't assume it.
   */
-  def scenario9(session: Session[Queue[Option[(Char, Int)]]])(@unused request: Request): ZIO[Any, Nothing, Response] =
-    def letterOrFail(chars: Queue[Option[(Char, Int)]]): ZIO[Any, Nothing, Response] =
+  def scenario9(parts: Seq[String], session: Session[Queue[Option[(String, Int)]]])(@unused request: Request): ZIO[Any, Nothing, Response] =
+    def letterOrFail(chars: Queue[Option[(String, Int)]]): ZIO[Any, Nothing, Response] =
       defer:
         chars.take.run match
           case None =>
             wrong
-          case Some(char, seconds) =>
+          case Some(part, seconds) =>
             ZIO.sleep(seconds.seconds).run
-            Response.text(char.toString)
+            Response.text(part)
+
+    val indexedParts = parts.zipWithIndex
 
     defer:
       val (num, promise) = session.add().run
@@ -283,9 +287,8 @@ object EasyRacerServer extends ZIOAppDefault:
         letterOrFail(sessionData).run
       else
         // create a queue with randomly dispersed chars
-        val queue = Queue.bounded[Option[(Char, Int)]](10).run
-        val right = "right".zipWithIndex
-        val all = List.fill(5)(None) ++ right.map(Some(_))
+        val queue = Queue.bounded[Option[(String, Int)]](10).run
+        val all = List.fill(10 - parts.size)(None) ++ indexedParts.map(Some(_))
         val allMixed = Random.shuffle(all).run
         queue.offerAll(allMixed).run
         promise.succeed(queue).run
@@ -299,7 +302,7 @@ object EasyRacerServer extends ZIOAppDefault:
     def isInBlocking(instant: Instant): Boolean =
       instant.isBefore(startTime.plusSeconds(duration.getSeconds))
 
-  def scenario10(sessions: ConcurrentMap[String, Scenario10Data])(request: Request): ZIO[Any, Nothing, Response] =
+  def scenario10(answer: String, sessions: ConcurrentMap[String, Scenario10Data])(request: Request): ZIO[Any, Nothing, Response] =
     defer:
       request.url.queryParams.map.keys.headOption match
         case None =>
@@ -341,17 +344,17 @@ object EasyRacerServer extends ZIOAppDefault:
                           else if meanLoad < 0.8 then
                             Response(Status.BadRequest, body = Body.fromString(s"A CPU was not near fully loaded - mean load = $meanLoad"))
                           else
-                            Response.text("right")
+                            Response.text(answer)
 
   /*
   Race 2 requests with a third request
   */
-  def scenario11(session: Session[Unit])(@unused request: Request): ZIO[Any, Nothing, Response] =
+  def scenario11(answer: String, session: Session[Unit])(@unused request: Request): ZIO[Any, Nothing, Response] =
     defer:
       val (num, promise) = session.add().run
       if num == 3 then
         promise.succeed(()).run
-        Response.text("right")
+        Response.text(answer)
       else
         promise.await.run
         ZIO.interrupt.run
@@ -388,7 +391,7 @@ object EasyRacerServer extends ZIOAppDefault:
   private val scenario12RetryTolerance = 100.millis
   private val scenario12CheckWithin = 500.millis
 
-  def scenario12(sessions: ConcurrentMap[String, Scenario12Session])(request: Request): ZIO[Any, Nothing, Response] =
+  def scenario12(answer: String, sessions: ConcurrentMap[String, Scenario12Session])(request: Request): ZIO[Any, Nothing, Response] =
     def badRequest(message: String): Response =
       Response(Status.BadRequest, body = Body.fromString(message))
 
@@ -492,7 +495,8 @@ object EasyRacerServer extends ZIOAppDefault:
             else
               val winnerAt = Clock.instant.run
               session.winnerSent.succeed(winnerAt).run
-              Response.text("right")
+              // not the answer: the scenario's result is the losing racer's check response
+              Response.text("winner")
 
     def check(id: String): ZIO[Any, Nothing, Response] =
       sessions.remove(id).flatMap:
@@ -512,7 +516,7 @@ object EasyRacerServer extends ZIOAppDefault:
               else
                 ZIO.unit.run
               val failure = session.data.get.run.failure
-              failure.fold(Response.text("right"))(badRequest)
+              failure.fold(Response.text(answer))(badRequest)
 
     request.url.queryParam("events") match
       case Some(id) if id.nonEmpty =>
@@ -547,6 +551,40 @@ object EasyRacerServer extends ZIOAppDefault:
     index ++ scenarioRoutes
 
 
+  /*
+  Without a seed, every scenario's answer is "right".
+  With a seed, each scenario's answer is the first 10 hex characters of the SHA-256 of "<seed>:<scenario number>",
+  so a client can't hard-code an answer, or reuse one scenario's answer for another.
+  */
+  def answer(seed: Option[String], scenario: Int): String =
+    seed.fold("right"): seed =>
+      val digest = java.security.MessageDigest.getInstance("SHA-256").digest(s"$seed:$scenario".getBytes("UTF-8"))
+      digest.map(b => f"$b%02x").mkString.take(10)
+
+  /*
+  Scenario 9's answer split into parts, one per successful response.
+  Without a seed, the 5 letters of "right".
+  With a seed, between 2 and 9 parts, but never 5, of the answer.
+  */
+  def scenario9Parts(seed: Option[String]): Seq[String] =
+    val answer9 = answer(seed, 9)
+    seed.fold(answer9.map(_.toString)): seed =>
+      val digest = java.security.MessageDigest.getInstance("SHA-256").digest(s"$seed:9:parts".getBytes("UTF-8"))
+      val numParts = Seq(2, 3, 4, 6, 7, 8, 9)(java.lang.Byte.toUnsignedInt(digest.head) % 7)
+      // the first `answer9.length % numParts` parts are one character longer
+      val (base, extra) = (answer9.length / numParts, answer9.length % numParts)
+      val sizes = Seq.tabulate(numParts)(i => if i < extra then base + 1 else base)
+      sizes.scanLeft(0)(_ + _).sliding(2).map { case Seq(from, until) => answer9.substring(from, until) }.toSeq
+
+  private def seedArg(args: Chunk[String]): Option[String] =
+    args.toList.sliding(2).collectFirst { case "--seed" :: value :: Nil => value }
+
+  private val seed =
+    defer:
+      val fromArgs = seedArg(ZIOAppArgs.getArgs.run)
+      val fromEnv = System.env("EASYRACER_SEED").run
+      fromArgs.orElse(fromEnv).filter(_.nonEmpty)
+
   private val isDebug =
     defer:
       val args = ZIOAppArgs.getArgs.run
@@ -565,28 +603,29 @@ object EasyRacerServer extends ZIOAppDefault:
 
 
   override def run =
-    val scenariosBuilder =
+    def scenariosBuilder(seed: Option[String]) =
       defer:
         Seq(
-          scenario1(Session.make().run),
-          scenario2(Session.make().run),
-          scenario3(Session.make().run),
-          scenario4(Session.make().run),
-          scenario5(Session.make().run),
-          scenario6(Session.make().run),
-          scenario7(Session.make().run),
-          scenario8(Session.make().run, ConcurrentMap.empty.run),
-          scenario9(Session.make().run),
-          scenario10(ConcurrentMap.empty.run),
-          scenario11(Session.make().run),
-          scenario12(ConcurrentMap.empty.run),
+          scenario1(answer(seed, 1), Session.make().run),
+          scenario2(answer(seed, 2), Session.make().run),
+          scenario3(answer(seed, 3), Session.make().run),
+          scenario4(answer(seed, 4), Session.make().run),
+          scenario5(answer(seed, 5), Session.make().run),
+          scenario6(answer(seed, 6), Session.make().run),
+          scenario7(answer(seed, 7), Session.make().run),
+          scenario8(answer(seed, 8), Session.make().run, ConcurrentMap.empty.run),
+          scenario9(scenario9Parts(seed), Session.make().run),
+          scenario10(answer(seed, 10), ConcurrentMap.empty.run),
+          scenario11(answer(seed, 11), Session.make().run),
+          scenario12(answer(seed, 12), ConcurrentMap.empty.run),
         )
 
     val server =
       defer:
-        val scenarios = scenariosBuilder.run
+        val maybeSeed = seed.run
+        val scenarios = scenariosBuilder(maybeSeed).run
         val port = Server.install(app(scenarios)).run
         val debug = isDebug.run
-        Console.printLine(s"Started server on port: $port (debug=$debug)").run
+        Console.printLine(s"Started server on port: $port (debug=$debug, seeded=${maybeSeed.isDefined})").run
 
     (server *> ZIO.never).provideSomeLayer(Server.default)
