@@ -105,21 +105,28 @@ object EasyRacerServer extends ZIOAppDefault:
 
 
   /*
-  Once a request is cancelled, other pending requests return a right response
+  Once a request is cancelled by its timeout, other pending requests return a right response.
+  A request that is cancelled before the timeout could have happened makes the other pending requests wrong.
   */
-  def scenario4(session: Session[Unit])(@unused request: Request): ZIO[Any, Nothing, Response] =
-    defer:
-      val (_, promise) = session.add().run
-      promise.await.run
-      Response.text("right")
+  private val scenario4MinTimeout = 800.millis
 
-    .onExit: exit =>
+  def scenario4(session: Session[Boolean])(@unused request: Request): ZIO[Any, Nothing, Response] =
+    Clock.instant.flatMap: start =>
       defer:
-        if exit.isFailure then
-          val (_ , promise) = session.get().run
-          promise.succeed(()).run
+        val (_, promise) = session.add().run
+        val timedOut = promise.await.run
+        if timedOut then Response.text("right") else wrong
 
-        session.remove().run
+      .onExit: exit =>
+        defer:
+          if exit.isFailure then
+            val openFor = Duration.fromInterval(start, Clock.instant.run)
+            val timedOut = openFor >= scenario4MinTimeout
+            if !timedOut then ZIO.log(s"Request was cancelled after ${openFor.toMillis}ms, before the timeout").run
+            val (_ , promise) = session.get().run
+            promise.succeed(timedOut).run
+
+          session.remove().run
 
 
   /*
@@ -188,8 +195,13 @@ object EasyRacerServer extends ZIOAppDefault:
   Two "use" requests are made; one returns an error, the other waits.
   A "close" request is made using the id from the failed "use" request.
   After that "close" request, the other "use" request's response is returned as the "right" response.
+  Ids must come from an "open" request, each id can only be used once and closed once,
+  and only closing the failed "use" request's id makes the other "use" request right.
   */
-  def scenario8(session: Session[Promise[Nothing, String]])(request: Request): ZIO[Any, Nothing, Response] =
+  enum Scenario8State:
+    case Opened, Used, Closed
+
+  def scenario8(session: Session[Promise[Nothing, String]], resources: ConcurrentMap[String, Scenario8State])(request: Request): ZIO[Any, Nothing, Response] =
     enum Cmd:
       case Open
       case Use(id: String)
@@ -199,37 +211,57 @@ object EasyRacerServer extends ZIOAppDefault:
       .orElse(request.url.queryParam("use").map(Cmd.Use(_)))
       .orElse(request.url.queryParam("close").map(Cmd.Close(_)))
 
-      maybeCmd match
-        case Some(Cmd.Open) =>
-          defer:
-            val id = Random.nextUUID.run
-            Response.text(id.toString)
+    // moves an id from one of the `from` states to `to`, returning the previous state if it was one of the `from` states
+    def transition(id: String, from: Set[Scenario8State], to: Scenario8State): ZIO[Any, Nothing, Option[Scenario8State]] =
+      resources.get(id).flatMap:
+        case Some(state) if from.contains(state) => resources.replace(id, state, to).map(Option.when(_)(state))
+        case _ => ZIO.none
 
-        case Some(Cmd.Use(id)) =>
-          defer:
-            val (num, promise) = session.add().run
-            if num == 1 then
-              promise.await.run
-              wrong
-            else
-              val nextPromise = Promise.make[Nothing, String].run
-              promise.succeed(nextPromise).run
-              val pId = nextPromise.await.run
-              if id != pId then Response.text("right") else Response.text("wrong")
+    def badRequest(message: String): ZIO[Any, Nothing, Response] =
+      ZIO.log(message).as(Response(Status.BadRequest, body = Body.fromString(message)))
 
-          .onExit: _ =>
-            session.remove()
+    maybeCmd match
+      case Some(Cmd.Open) =>
+        defer:
+          val id = Random.nextUUID.run.toString
+          resources.put(id, Scenario8State.Opened).run
+          Response.text(id)
 
-        case Some(Cmd.Close(id)) =>
-          defer:
-            val (num, promise) = session.get().run
-            if num == 1 then
-              val sessionData = promise.await.run
-              sessionData.succeed(id).run
-            Response.ok
+      case Some(Cmd.Use(id)) =>
+        transition(id, Set(Scenario8State.Opened), Scenario8State.Used).flatMap: previous =>
+          if previous.isEmpty then
+            badRequest(s"Use of an id that was not opened, or was already used: $id")
+          else
+            defer:
+              val (num, promise) = session.add().run
+              if num == 1 then
+                promise.await.run
+                wrong
+              else
+                val nextPromise = Promise.make[Nothing, String].run
+                promise.succeed(nextPromise).run
+                // only closing a used id completes this, so a different id is the failed use's id
+                val pId = nextPromise.await.run
+                if id != pId then Response.text("right") else Response.text("wrong")
 
-        case None =>
-          ZIO.succeed(Response.status(Status.NotAcceptable))
+            .onExit: _ =>
+              session.remove()
+
+      case Some(Cmd.Close(id)) =>
+        transition(id, Set(Scenario8State.Opened, Scenario8State.Used), Scenario8State.Closed).flatMap: previous =>
+          if previous.isEmpty then
+            badRequest(s"Close of an id that was not opened, or was already closed: $id")
+          else
+            defer:
+              val (num, promise) = session.get().run
+              // closing an id that was opened but never used doesn't release the other "use" request
+              if num == 1 && previous.contains(Scenario8State.Used) then
+                val sessionData = promise.await.run
+                sessionData.succeed(id).run
+              Response.ok
+
+      case None =>
+        ZIO.succeed(Response.status(Status.NotAcceptable))
 
   /*
   Ten concurrent requests, 5 of them return errors, 5 return the letters "r", "i", "g", "h", and "t" in that order
@@ -543,7 +575,7 @@ object EasyRacerServer extends ZIOAppDefault:
           scenario5(Session.make().run),
           scenario6(Session.make().run),
           scenario7(Session.make().run),
-          scenario8(Session.make().run),
+          scenario8(Session.make().run, ConcurrentMap.empty.run),
           scenario9(Session.make().run),
           scenario10(ConcurrentMap.empty.run),
           scenario11(Session.make().run),
