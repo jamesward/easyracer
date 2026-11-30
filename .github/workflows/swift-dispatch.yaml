@@ -6,22 +6,30 @@
     paths:
     - swift-dispatch/**
     - .github/workflows/swift-dispatch.yaml
+    - .github/scripts/verify.sh
   pull_request:
     paths:
     - swift-dispatch/**
     - .github/workflows/swift-dispatch.yaml
+    - .github/scripts/verify.sh
   workflow_run:
     workflows:
     - scenario-server
     types:
     - completed
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     runs-on: ubuntu-24.04
     if: ${{ github.event.workflow_run == null || github.event.workflow_run.conclusion == 'success' }}
     steps:
     - uses: actions/checkout@v4
-    - run: swift test -c release
+    - name: Build
+      run: swift build -c release
+    - name: Verify scenarios
+      run: ../.github/scripts/verify.sh .build/release/easyracer
     defaults:
       run:
         working-directory: swift-dispatch

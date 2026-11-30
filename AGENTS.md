@@ -1,8 +1,12 @@
 # AGENTS.md
 
-Easy Racer compares how languages and frameworks handle structured concurrency. Each top-level directory (e.g. `typescript-effect`, `scala-zio`) is an independent client that implements the 12 scenarios described in `README.md`. `scenario-server` is the server that validates them, published as the image `ghcr.io/jamesward/easyracer`.
+Easy Racer compares how languages and frameworks handle structured concurrency. Each top-level directory (e.g. `typescript-effect`, `scala-zio`) is an independent client that implements the 15 scenarios described in `README.md`. `scenario-server` is the server that validates them, published as the image `ghcr.io/jamesward/easyracer`.
 
-Clients are tested against that image. Migrated clients have `build` and `run` commands in `.github/workflows/clients.pkl` and are verified by `.github/scripts/verify.sh`, which starts the server with a random seed and checks all 12 scenarios; the others still use their own Testcontainers tests. CI is defined in `.github/workflows/<client>.yaml`, generated from `.github/workflows/clients.pkl`. A client directory may have its own `AGENTS.md` with client-specific instructions.
+Clients are tested against that image. Migrated clients have `build` and `run` commands in `.github/workflows/clients.pkl` and are verified by `.github/scripts/verify.sh`, which starts the server with a random seed and checks all 15 scenarios; the others still use their own Testcontainers tests. CI is defined in `.github/workflows/<client>.yaml`, generated from `.github/workflows/clients.pkl`. A client directory may have its own `AGENTS.md` with client-specific instructions.
+
+Every client follows the "Client rules" in `README.md`: each scenario is a standalone example inside its own scenario function, and scenarios don't share code except URL assembly, the entry point, and a passed-in client or runtime. Read them before changing a client. `.factory/MAINTENANCE.md` is the scheduled routine that brings clients into line with them.
+
+The "Clients" table in `README.md` is sorted by client name (the link text in the Source column, ignoring case). Keep it in that order when adding or renaming a client, and put each author on their own line (separated by `<br>`).
 
 ## Local environment: rootless Docker breaks scenario 3
 

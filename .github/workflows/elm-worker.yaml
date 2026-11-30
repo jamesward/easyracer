@@ -6,15 +6,20 @@
     paths:
     - elm-worker/**
     - .github/workflows/elm-worker.yaml
+    - .github/scripts/verify.sh
   pull_request:
     paths:
     - elm-worker/**
     - .github/workflows/elm-worker.yaml
+    - .github/scripts/verify.sh
   workflow_run:
     workflows:
     - scenario-server
     types:
     - completed
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     runs-on: ubuntu-24.04
@@ -24,14 +29,14 @@ jobs:
     - uses: jorelali/setup-elm@v6
       with:
         elm-version: 0.19.1
-    - run: |-
-        echo Compiling Elm sources...
-        for num in {1..11}; do
+    - name: Build
+      run: |-
+        for num in {1..15}; do
           elm make --optimize --output=app/EasyRacer/Scenario$num.js src/EasyRacer/Scenario$num.elm
         done
         npm install --no-fund
-        npm install -g --save-dev --no-fund jest
-        npm test
+    - name: Verify scenarios
+      run: ../.github/scripts/verify.sh node run.js
     defaults:
       run:
         working-directory: elm-worker

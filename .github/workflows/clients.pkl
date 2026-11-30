@@ -37,50 +37,48 @@ clients = new Mapping<String, Run> {
           ["elixir-version"] = "1.18.3"
         }
       }
-      new {
-        name = "Cache mix deps and build"
-        uses = "actions/cache@v4"
-        with {
-          ["path"] = """
-            elixir-async/deps
-            elixir-async/_build
-            """
-          ["key"] = "${{ runner.os }}-mix-1.18.3-otp27.3-${{ hashFiles('elixir-async/mix.lock') }}"
-          ["restore-keys"] = "${{ runner.os }}-mix-1.18.3-otp27.3-"
-        }
-      }
-      new {
-        name = "Install inotify-tools"
-        run = "sudo apt-get update && sudo apt-get install -y inotify-tools"
-      }
-      new {
-        run = "mix deps.get && mix test"
-      }
     }
+    build = "MIX_ENV=prod mix escript.build"
+    run = "./easy_racer"
   }
 
   ["elm-worker"] = new {
-    steps = (GitHubAction.Elm.setupElm("0.19.1")) {
-      new {
-        run = """
-          echo Compiling Elm sources...
-          for num in {1..11}; do
-            elm make --optimize --output=app/EasyRacer/Scenario$num.js src/EasyRacer/Scenario$num.elm
-          done
-          npm install --no-fund
-          npm install -g --save-dev --no-fund jest
-          npm test
-          """
-      }
-    }
+    steps = GitHubAction.Elm.setupElm("0.19.1")
+    build = """
+      for num in {1..15}; do
+        elm make --optimize --output=app/EasyRacer/Scenario$num.js src/EasyRacer/Scenario$num.elm
+      done
+      npm install --no-fund
+      """
+    run = "node run.js"
   }
 
   ["fsharp-reactive"] = new {
-    steps = GitHubAction.Dotnet.testSteps(null, "9.0.x", "./fsharp-reactive/EasyRacer.Tests")
+    steps {
+      GitHubAction.stepCheckout
+      new {
+        uses = "actions/setup-dotnet@v5"
+        with {
+          ["dotnet-version"] = "9.0.x"
+        }
+      }
+    }
+    build = "dotnet publish EasyRacer -c Release -o out"
+    run = "dotnet out/EasyRacer.dll"
   }
 
   ["go-conc"] = new {
-    steps = GitHubAction.Go.testSteps(null, "go-conc/go.mod")
+    steps {
+      GitHubAction.stepCheckout
+      new {
+        uses = "actions/setup-go@v5"
+        with {
+          ["go-version-file"] = "go-conc/go.mod"
+        }
+      }
+    }
+    build = "go build -o easyracer ."
+    run = "./easyracer"
   }
 
   ["go-stdlib"] = new {
@@ -108,14 +106,18 @@ clients = new Mapping<String, Run> {
           ["ghc-version"] = "9.6"
         }
       }
-      new {
-        run = "cabal test"
-      }
     }
+    build = #"cabal build && cp "$(cabal list-bin haskell-async)" easyracer"#
+    run = "./easyracer"
   }
 
   ["java-cf"] = new {
-    steps = GitHubAction.Java.mavenTestSteps("--batch-mode --no-transfer-progress verify", "java-cf", "graalvm", "25")
+    steps {
+      GitHubAction.stepCheckout
+      GitHubAction.Java.setupJava("graalvm", "25", "maven")
+    }
+    build = "./mvnw --batch-mode --no-transfer-progress package"
+    run = "./run.sh"
   }
 
   ["jruby-concurrent"] = new {
@@ -130,6 +132,7 @@ clients = new Mapping<String, Run> {
           ["java-version"] = "25"
         }
       }
+      // also installs the gems
       new {
         uses = "ruby/setup-ruby@v1"
         with {
@@ -138,14 +141,17 @@ clients = new Mapping<String, Run> {
           ["working-directory"] = "jruby-concurrent"
         }
       }
-      new {
-        run = "bundle exec rake test"
-      }
     }
+    run = "jruby src/main/ruby/main.rb"
   }
 
   ["java-rxjava"] = new {
-    steps = GitHubAction.Java.mavenTestSteps("--batch-mode --no-transfer-progress verify", "java-rxjava", "graalvm", "25")
+    steps {
+      GitHubAction.stepCheckout
+      GitHubAction.Java.setupJava("graalvm", "25", "maven")
+    }
+    build = "./mvnw --batch-mode --no-transfer-progress package"
+    run = "java -jar target/java-rxjava.jar"
   }
 
   ["clojure-async"] = new {
@@ -166,10 +172,9 @@ clients = new Mapping<String, Run> {
           ["cli"] = "latest"
         }
       }
-      new {
-        run = "clojure -M:test"
-      }
     }
+    build = "clojure -T:build uber"
+    run = "java -jar target/easyracer.jar"
   }
 
   ["java-loom"] = new {
@@ -184,12 +189,40 @@ clients = new Mapping<String, Run> {
     run = "build/install/java-loom/bin/java-loom"
   }
 
+  ["java-diesel"] = new {
+    steps {
+      GitHubAction.stepCheckout
+      GitHubAction.Java.setupJava(null, "25", "gradle")
+      new {
+        uses = "gradle/actions/setup-gradle@v5"
+      }
+    }
+    build = "./gradlew installDist"
+    run = "build/install/java-diesel/bin/java-diesel"
+  }
+
   ["java-jox"] = new {
-    steps = GitHubAction.Java.gradleTestSteps(null, "java-jox")
+    steps {
+      GitHubAction.stepCheckout
+      GitHubAction.Java.setupJava(null, "25", "gradle")
+      new {
+        uses = "gradle/actions/setup-gradle@v5"
+      }
+    }
+    build = "./gradlew installDist"
+    run = "build/install/java-jox/bin/java-jox"
   }
 
   ["java-reactor"] = new {
-    steps = GitHubAction.Java.gradleTestSteps(null, "java-reactor")
+    steps {
+      GitHubAction.stepCheckout
+      GitHubAction.Java.setupJava(null, "25", "gradle")
+      new {
+        uses = "gradle/actions/setup-gradle@v5"
+      }
+    }
+    build = "./gradlew installDist"
+    run = "build/install/java-reactor/bin/java-reactor"
   }
 
   ["javascript-stdlib"] = new {
@@ -197,19 +230,51 @@ clients = new Mapping<String, Run> {
   }
 
   ["kotlin-arrow"] = new {
-    steps = GitHubAction.Java.gradleTestSteps(null, "kotlin-arrow")
+    steps {
+      GitHubAction.stepCheckout
+      GitHubAction.Java.setupJava(null, "21", "gradle")
+      new {
+        uses = "gradle/actions/setup-gradle@v5"
+      }
+    }
+    build = "./gradlew installDist"
+    run = "build/install/kotlin-arrow/bin/kotlin-arrow"
   }
 
   ["kotlin-coroutines"] = new {
-    steps = GitHubAction.Java.gradleTestSteps(null, "kotlin-coroutines")
+    steps {
+      GitHubAction.stepCheckout
+      GitHubAction.Java.setupJava(null, "21", "gradle")
+      new {
+        uses = "gradle/actions/setup-gradle@v5"
+      }
+    }
+    build = "./gradlew installDist"
+    run = "build/install/kotlin-coroutines/bin/kotlin-coroutines"
   }
 
   ["kotlin-flow"] = new {
-    steps = GitHubAction.Java.gradleTestSteps(null, "kotlin-flow")
+    steps {
+      GitHubAction.stepCheckout
+      GitHubAction.Java.setupJava(null, "21", "gradle")
+      new {
+        uses = "gradle/actions/setup-gradle@v5"
+      }
+    }
+    build = "./gradlew installDist"
+    run = "build/install/kotlin-flow/bin/kotlin-flow"
   }
 
   ["kotlin-splitties"] = new {
-    steps = GitHubAction.Java.gradleTestSteps(null, "kotlin-splitties")
+    steps {
+      GitHubAction.stepCheckout
+      GitHubAction.Java.setupJava(null, "21", "gradle")
+      new {
+        uses = "gradle/actions/setup-gradle@v5"
+      }
+    }
+    build = "./gradlew installDist"
+    run = "build/install/kotlin-splitties/bin/kotlin-splitties"
   }
 
   ["ocaml-cohttp-eio"] = new {
@@ -244,7 +309,19 @@ clients = new Mapping<String, Run> {
   }
 
   ["python-rxpy"] = new {
-    steps = GitHubAction.Nix.runSteps("pytest")
+    steps {
+      GitHubAction.stepCheckout
+      new {
+        uses = "cachix/install-nix-action@v31"
+        with {
+          ["nix_path"] = "nixpkgs=channel:nixpkgs-unstable"
+          ["github_access_token"] = "${{ secrets.GITHUB_TOKEN }}"
+        }
+      }
+    }
+    // fetch the nix-shell dependencies before the scenarios' timeouts start
+    build = "nix-shell --run true"
+    run = #"sh -c 'ulimit -n 16000; exec nix-shell --run "python main.py $1 $2"' sh"#
   }
 
   ["rust-futures"] = new {
@@ -276,27 +353,75 @@ clients = new Mapping<String, Run> {
   }
 
   ["scala-pekko"] = new {
-    steps = GitHubAction.Scala.sbtTestSteps(null, "./scala-pekko", "21")
+    steps {
+      GitHubAction.stepCheckout
+      GitHubAction.Java.setupJava(null, "21", "sbt")
+      new {
+        uses = "sbt/setup-sbt@v1"
+      }
+    }
+    build = "sbt stage"
+    run = "universal/stage/bin/scala-pekko"
   }
 
   ["scala-ce3"] = new {
-    steps = GitHubAction.Scala.sbtTestSteps(null, "./scala-ce3", "21-ea")
+    steps {
+      GitHubAction.stepCheckout
+      GitHubAction.Java.setupJava(null, "21-ea", "sbt")
+      new {
+        uses = "sbt/setup-sbt@v1"
+      }
+    }
+    build = "sbt stage"
+    run = "universal/stage/bin/scala-ce3"
   }
 
   ["scala-gears"] = new {
-    steps = GitHubAction.Scala.sbtTestSteps(null, "./scala-gears", "21")
+    steps {
+      GitHubAction.stepCheckout
+      GitHubAction.Java.setupJava(null, "21", "sbt")
+      new {
+        uses = "sbt/setup-sbt@v1"
+      }
+    }
+    build = "sbt stage"
+    run = "universal/stage/bin/scala-gears"
   }
 
   ["scala-kyo"] = new {
-    steps = GitHubAction.Scala.sbtTestSteps(null, "./scala-kyo", null)
+    steps {
+      GitHubAction.stepCheckout
+      GitHubAction.Java.setupJava(null, "25", "sbt")
+      new {
+        uses = "sbt/setup-sbt@v1"
+      }
+    }
+    build = "sbt stage"
+    run = "universal/stage/bin/scala-kyo"
   }
 
   ["scala-ox"] = new {
-    steps = GitHubAction.Scala.sbtTestSteps(null, "./scala-ox", "21-ea")
+    steps {
+      GitHubAction.stepCheckout
+      GitHubAction.Java.setupJava(null, "21-ea", "sbt")
+      new {
+        uses = "sbt/setup-sbt@v1"
+      }
+    }
+    build = "sbt stage"
+    run = "universal/stage/bin/scala-ox"
   }
 
   ["scala-soundness"] = new {
-    steps = GitHubAction.Scala.sbtTestSteps(null, "./scala-soundness", "21")
+    steps {
+      GitHubAction.stepCheckout
+      GitHubAction.Java.setupJava(null, "21", "sbt")
+      new {
+        uses = "sbt/setup-sbt@v1"
+      }
+    }
+    build = "sbt stage"
+    run = "universal/stage/bin/scala-soundness"
   }
 
   ["scala-zio"] = new {
@@ -356,14 +481,25 @@ clients = new Mapping<String, Run> {
       new {
         uses = "actions/checkout@v4"
       }
-      new {
-        run = "swift test -c release"
-      }
     }
+    build = "swift build -c release"
+    run = ".build/release/easyracer"
   }
 
   ["typescript-effect"] = new {
-    steps = GitHubAction.Node.testSteps(null, null, "typescript-effect/package-lock.json", "typescript-effect/package.json")
+    steps {
+      GitHubAction.stepCheckout
+      new {
+        uses = "actions/setup-node@v6"
+        with {
+          ["node-version-file"] = "typescript-effect/package.json"
+          ["cache"] = "npm"
+          ["cache-dependency-path"] = "typescript-effect/package-lock.json"
+        }
+      }
+    }
+    build = "npm ci && npm run build"
+    run = "node dist/index.js"
   }
 }
 
@@ -394,6 +530,12 @@ function workflow(client: String, s: Run): GitHubAction = new GitHubAction {
         when (s.run != null) { ".github/scripts/verify.sh" }
       }
     }
+  }
+
+  // one run per client and branch: a newer run (a push, or a scenario server rebuild) cancels the older one
+  concurrency {
+    group = "${{ github.workflow }}-${{ github.ref }}"
+    `cancel-in-progress` = true
   }
 
   jobs {

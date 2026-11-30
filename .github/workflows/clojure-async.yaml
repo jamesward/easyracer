@@ -6,15 +6,20 @@
     paths:
     - clojure-async/**
     - .github/workflows/clojure-async.yaml
+    - .github/scripts/verify.sh
   pull_request:
     paths:
     - clojure-async/**
     - .github/workflows/clojure-async.yaml
+    - .github/scripts/verify.sh
   workflow_run:
     workflows:
     - scenario-server
     types:
     - completed
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     runs-on: ubuntu-24.04
@@ -28,7 +33,10 @@ jobs:
     - uses: DeLaGuardo/setup-clojure@13
       with:
         cli: latest
-    - run: clojure -M:test
+    - name: Build
+      run: clojure -T:build uber
+    - name: Verify scenarios
+      run: ../.github/scripts/verify.sh java -jar target/easyracer.jar
     defaults:
       run:
         working-directory: clojure-async

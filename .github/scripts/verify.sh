@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs all 12 scenarios of a client against one scenario server started with a random seed,
+# Runs all 15 scenarios of a client against one scenario server started with a random seed,
 # and checks that each scenario's result is that scenario's answer.
 #
 # Usage, from the client's directory:
@@ -13,7 +13,7 @@
 #   EASYRACER_IMAGE      scenario server image (default: ghcr.io/jamesward/easyracer)
 #   EASYRACER_SEED       seed for the server (default: random); set it to empty for the default answer "right"
 #   EASYRACER_TIMEOUT    seconds allowed per scenario (default: 60)
-#   EASYRACER_SCENARIOS  scenarios to run (default: "1 2 3 4 5 6 7 8 9 10 11 12")
+#   EASYRACER_SCENARIOS  scenarios to run (default: "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15")
 #   EASYRACER_CLIENT_IN_CONTAINER
 #                        1 to run the client in a container on the same Docker network as the server, 0 not to
 #                        (default: 1 with rootless Docker, whose port forwarding can't handle scenario 3's
@@ -34,7 +34,7 @@ fi
 image=${EASYRACER_IMAGE:-ghcr.io/jamesward/easyracer}
 seed=${EASYRACER_SEED-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')}
 per_scenario_timeout=${EASYRACER_TIMEOUT:-60}
-scenarios=${EASYRACER_SCENARIOS:-1 2 3 4 5 6 7 8 9 10 11 12}
+scenarios=${EASYRACER_SCENARIOS:-1 2 3 4 5 6 7 8 9 10 11 12 13 14 15}
 
 if [ -z "${EASYRACER_CLIENT_IN_CONTAINER:-}" ]; then
   if docker info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless; then

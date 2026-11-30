@@ -6,15 +6,20 @@
     paths:
     - haskell-async/**
     - .github/workflows/haskell-async.yaml
+    - .github/scripts/verify.sh
   pull_request:
     paths:
     - haskell-async/**
     - .github/workflows/haskell-async.yaml
+    - .github/scripts/verify.sh
   workflow_run:
     workflows:
     - scenario-server
     types:
     - completed
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     runs-on: ubuntu-24.04
@@ -24,7 +29,10 @@ jobs:
     - uses: haskell-actions/setup@v2
       with:
         ghc-version: '9.6'
-    - run: cabal test
+    - name: Build
+      run: cabal build && cp "$(cabal list-bin haskell-async)" easyracer
+    - name: Verify scenarios
+      run: ../.github/scripts/verify.sh ./easyracer
     defaults:
       run:
         working-directory: haskell-async

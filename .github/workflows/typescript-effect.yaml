@@ -6,15 +6,20 @@
     paths:
     - typescript-effect/**
     - .github/workflows/typescript-effect.yaml
+    - .github/scripts/verify.sh
   pull_request:
     paths:
     - typescript-effect/**
     - .github/workflows/typescript-effect.yaml
+    - .github/scripts/verify.sh
   workflow_run:
     workflows:
     - scenario-server
     types:
     - completed
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     runs-on: ubuntu-24.04
@@ -26,9 +31,10 @@ jobs:
         node-version-file: typescript-effect/package.json
         cache: npm
         cache-dependency-path: typescript-effect/package-lock.json
-    - run: |-
-        npm ci
-        npm test
+    - name: Build
+      run: npm ci && npm run build
+    - name: Verify scenarios
+      run: ../.github/scripts/verify.sh node dist/index.js
     defaults:
       run:
         working-directory: typescript-effect

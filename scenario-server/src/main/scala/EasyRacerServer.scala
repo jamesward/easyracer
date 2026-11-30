@@ -363,174 +363,401 @@ object EasyRacerServer extends ZIOAppDefault:
       session.remove()
 
   /*
-  Race an SSE client that reconnects with a plain request.
-  The event stream drops a random number of times, each time with a random retry delay and random event ids.
-  After the last drop, while the SSE client is waiting to reconnect, the plain request wins.
-  When the SSE client stops, it makes a check request, which is right only if the SSE client stopped promptly
-  after the winner responded, i.e. its reconnect wait was cancelled instead of running out.
-  The check response is the scenario's result, so a client must wait for the loser to stop before it has a result.
+  Race a request that is retried after a Retry-After delay with a plain request.
+  The retried racer's first attempt gets a 503 with Retry-After, and the plain request wins while it waits to retry.
+  The losing racer must then stop promptly, and its own cleanup makes a release request, which the server holds for
+  a random time. The request after the race gets the answer only if it was made after the release response, and soon
+  after it, so the race didn't finish before the loser's cleanup completed.
   */
   case class Scenario12Data(
-    connections: Int = 0,
-    streamOpen: Boolean = false,
-    lastEventId: Option[String] = None,
-    lastClose: Option[Instant] = None,
-    lastRetry: Duration = Duration.Zero,
     plainSeen: Boolean = false,
+    attempts: Int = 0,
+    rejected: Option[(Instant, Duration)] = None,
+    winnerAt: Option[Instant] = None,
+    releaseArrivedAt: Option[Instant] = None,
+    releaseDoneAt: Option[Instant] = None,
     failure: Option[String] = None,
   )
 
-  case class Scenario12Session(
-    drops: Int,
-    plainArrived: Promise[Nothing, Unit],
-    finalClosed: Promise[Nothing, Unit],
-    winnerSent: Promise[Nothing, Instant],
-    data: Ref[Scenario12Data],
-  )
+  case class Scenario12Session(plainArrived: Promise[Nothing, Unit], attemptRejected: Promise[Nothing, Unit], data: Ref[Scenario12Data])
 
+  private val scenario12Within = 500.millis
   private val scenario12RetryTolerance = 100.millis
-  private val scenario12CheckWithin = 500.millis
 
   def scenario12(answer: String, sessions: ConcurrentMap[String, Scenario12Session])(request: Request): ZIO[Any, Nothing, Response] =
     def badRequest(message: String): Response =
       Response(Status.BadRequest, body = Body.fromString(message))
 
     def getOrCreate(id: String): ZIO[Any, Nothing, Scenario12Session] =
-      defer:
-        val fresh = Scenario12Session(
-          Random.nextIntBetween(2, 4).run,
-          Promise.make[Nothing, Unit].run,
-          Promise.make[Nothing, Unit].run,
-          Promise.make[Nothing, Instant].run,
-          Ref.make(Scenario12Data()).run,
-        )
-        sessions.putIfAbsent(id, fresh).run.getOrElse(fresh)
+      for
+        plainArrived <- Promise.make[Nothing, Unit]
+        attemptRejected <- Promise.make[Nothing, Unit]
+        data <- Ref.make(Scenario12Data())
+        fresh = Scenario12Session(plainArrived, attemptRejected, data)
+        existing <- sessions.putIfAbsent(id, fresh)
+      yield existing.getOrElse(fresh)
 
     def fail(session: Scenario12Session, message: String): ZIO[Any, Nothing, Response] =
       ZIO.log(message) *>
         session.data.update(d => d.copy(failure = d.failure.orElse(Some(message)))).as(badRequest(message))
 
-    def validateConnection(now: Instant, accepts: Boolean, lastEventId: Option[String])(d: Scenario12Data): Option[String] =
-      if !accepts then
-        Some("The Accept header must include text/event-stream")
-      else if d.streamOpen then
-        Some("Only one event stream connection is allowed at a time")
-      else if d.connections == 0 then
-        None
-      else if lastEventId != d.lastEventId then
-        Some(s"Last-Event-ID was ${lastEventId.getOrElse("missing")}, expected ${d.lastEventId.getOrElse("none")}")
-      else if d.lastClose.exists(closed => now.isBefore(closed.plus(d.lastRetry.minus(scenario12RetryTolerance)))) then
-        Some(s"Reconnected before the retry delay of ${d.lastRetry.toMillis}ms")
-      else
-        None
-
-    def events(session: Scenario12Session): ZIO[Any, Nothing, Response] =
-      defer:
-        val now = Clock.instant.run
-        if session.winnerSent.isDone.run then
-          fail(session, "The event stream reconnected after the race was over").run
-        else
-          val accepts = request.rawHeader("Accept").exists(_.contains("text/event-stream"))
-          val lastEventId = request.rawHeader("Last-Event-ID")
-          val validation = session.data.modify: d =>
-            validateConnection(now, accepts, lastEventId)(d) match
-              case Some(error) => (Left(error), d)
-              case None => (Right(d.connections), d.copy(connections = d.connections + 1, streamOpen = true))
-          .run
-
-          validation match
-            case Left(error) =>
-              fail(session, error).run
-            case Right(connectionNum) =>
-              // the first stream only starts once the other racer is in flight
-              val plainInFlight =
-                if connectionNum == 0 then session.plainArrived.await.timeout(10.seconds).map(_.isDefined).run
-                else true
-
-              if !plainInFlight then
-                session.data.update(_.copy(streamOpen = false)).run
-                fail(session, "The other racer did not start").run
-              else
-                val retry = Random.nextIntBetween(1000, 2001).run.millis
-                val ids = ZIO.collectAll(Chunk.fill(3)(Random.nextUUID.map(_.toString))).run
-                ZIO.log(s"Event stream connection ${connectionNum + 1} of ${session.drops}, retry = ${retry.toMillis}ms").run
-                Response(
-                  Status.Ok,
-                  Headers(Header.ContentType(MediaType.text.`event-stream`), Header.CacheControl.NoCache),
-                  Body.fromCharSequenceStreamChunked(eventStream(session, ids, retry)),
-                )
-
-    def eventStream(session: Scenario12Session, ids: Chunk[String], retry: Duration): zio.stream.ZStream[Any, Throwable, CharSequence] =
-      val sendEvents = zio.stream.ZStream.fromChunk(ids.zipWithIndex).mapZIO: (id, index) =>
-        val retryField = if index == 0 then s"retry: ${retry.toMillis}\n" else ""
-        ZIO.sleep(100.millis).as(s"${retryField}id: $id\ndata: not yet\n\n")
-
-      val closeStream = zio.stream.ZStream.fromZIO:
-        defer:
-          val closedAt = Clock.instant.run
-          val connections = session.data.modify: d =>
-            (d.connections, d.copy(streamOpen = false, lastEventId = ids.lastOption, lastClose = Some(closedAt), lastRetry = retry))
-          .run
-          if connections >= session.drops then session.finalClosed.succeed(()).unit.run
-      .drain
-
-      (sendEvents ++ closeStream).ensuring(session.data.update(_.copy(streamOpen = false)))
-
     def plain(session: Scenario12Session): ZIO[Any, Nothing, Response] =
-      defer:
-        val isFirst = session.data.modify(d => (!d.plainSeen, d.copy(plainSeen = true))).run
-        if !isFirst then
-          fail(session, "Only one plain request is allowed").run
+      session.data.modify(d => (!d.plainSeen, d.copy(plainSeen = true))).flatMap: isFirst =>
+        if !isFirst then fail(session, "Only one plain request is allowed")
         else
-          session.plainArrived.succeed(()).run
-          val streamDone = session.finalClosed.await.timeout(30.seconds).run
-          if streamDone.isEmpty then
-            wrong
-          else
-            // the event stream client is now waiting to reconnect
-            ZIO.sleep(300.millis).run
-            val failed = session.data.get.run.failure.isDefined
-            if failed then
-              wrong
-            else
-              val winnerAt = Clock.instant.run
-              session.winnerSent.succeed(winnerAt).run
-              // not the answer: the scenario's result is the losing racer's check response
-              Response.text("winner")
+          for
+            _ <- session.plainArrived.succeed(())
+            rejected <- session.attemptRejected.await.timeout(30.seconds)
+            response <-
+              if rejected.isEmpty then ZIO.succeed(wrong)
+              else
+                // the other racer is now waiting to retry
+                for
+                  _ <- ZIO.sleep(300.millis)
+                  now <- Clock.instant
+                  failed <- session.data.modify(d => (d.failure.isDefined, if d.failure.isDefined then d else d.copy(winnerAt = Some(now))))
+                yield if failed then wrong else Response.text("winner") // not the answer: that comes from the request after the race
+          yield response
 
-    def check(id: String): ZIO[Any, Nothing, Response] =
+    def attempt(session: Scenario12Session): ZIO[Any, Nothing, Response] =
+      Clock.instant.flatMap: now =>
+        session.data.modify(d => (d, d.copy(attempts = d.attempts + 1))).flatMap: before =>
+          if before.attempts == 0 then
+            for
+              plainInFlight <- session.plainArrived.await.timeout(10.seconds).map(_.isDefined)
+              response <-
+                if !plainInFlight then fail(session, "The other racer did not start")
+                else
+                  for
+                    seconds <- Random.nextIntBetween(1, 4)
+                    rejectedAt <- Clock.instant
+                    _ <- session.data.update(_.copy(rejected = Some(rejectedAt -> seconds.seconds)))
+                    _ <- session.attemptRejected.succeed(())
+                  yield Response(Status.ServiceUnavailable, Headers(Header.Custom("Retry-After", seconds.toString)), Body.fromString("try again later"))
+            yield response
+          else if before.winnerAt.isDefined then
+            fail(session, "The losing racer retried after the race was over").map(_.status(Status.Conflict))
+          else if before.rejected.exists((at, after) => now.isBefore(at.plus(after.minus(scenario12RetryTolerance)))) then
+            fail(session, s"Retried before the Retry-After delay of ${before.rejected.map(_._2.getSeconds).getOrElse(0)}s")
+          else
+            fail(session, "Retried before the race was over")
+
+    def release(session: Scenario12Session): ZIO[Any, Nothing, Response] =
+      Clock.instant.flatMap: now =>
+        session.data.modify(d => (d, if d.releaseArrivedAt.isEmpty then d.copy(releaseArrivedAt = Some(now)) else d)).flatMap: before =>
+          if before.releaseArrivedAt.isDefined then fail(session, "Only one release request is allowed")
+          else
+            before.winnerAt match
+              case None =>
+                fail(session, "The losing racer stopped before the race was over")
+              case Some(winnerAt) =>
+                val stoppedIn = Duration.fromInterval(winnerAt, now)
+                val tooSlow =
+                  if stoppedIn > scenario12Within then
+                    fail(session, s"The losing racer stopped ${stoppedIn.toMillis}ms after the winner responded, so it was not cancelled promptly").unit
+                  else ZIO.log(s"The losing racer stopped ${stoppedIn.toMillis}ms after the winner responded")
+                for
+                  _ <- tooSlow
+                  hold <- Random.nextIntBetween(500, 2001)
+                  _ <- ZIO.sleep(hold.millis)
+                  doneAt <- Clock.instant
+                  _ <- session.data.update(_.copy(releaseDoneAt = Some(doneAt)))
+                yield Response.text("released")
+      .onExit: exit =>
+        ZIO.when(exit.isFailure)(fail(session, "The release request was cancelled before it completed"))
+
+    def after(id: String): ZIO[Any, Nothing, Response] =
       sessions.remove(id).flatMap:
         case None =>
           ZIO.succeed(Response(Status.NotFound, body = Body.fromString("Unknown id")))
         case Some(session) =>
-          defer:
-            val checkedAt = Clock.instant.run
-            val maybeWinnerAt = session.winnerSent.poll.flatMap(ZIO.foreach(_)(identity)).run
-            if maybeWinnerAt.isEmpty then
-              fail(session, "The event stream racer stopped before the race was over").run
-            else
-              val stoppedIn = Duration.fromInterval(maybeWinnerAt.get, checkedAt)
-              ZIO.log(s"The event stream racer stopped ${stoppedIn.toMillis}ms after the winner responded").run
-              if stoppedIn > scenario12CheckWithin then
-                fail(session, s"The event stream racer stopped ${stoppedIn.toMillis}ms after the winner responded, so it was not cancelled promptly").run
+          for
+            now <- Clock.instant
+            d <- session.data.get
+            response <-
+              if d.winnerAt.isEmpty then fail(session, "The request after the race was made before the race was over")
+              else if d.releaseArrivedAt.isEmpty then fail(session, "The losing racer's cleanup didn't make a release request before the race finished")
               else
-                ZIO.unit.run
-              val failure = session.data.get.run.failure
-              failure.fold(Response.text(answer))(badRequest)
+                d.releaseDoneAt match
+                  case None =>
+                    fail(session, "The race finished before the losing racer's cleanup completed")
+                  case Some(doneAt) =>
+                    val waited = Duration.fromInterval(doneAt, now)
+                    if waited > scenario12Within then
+                      fail(session, s"The request after the race came ${waited.toMillis}ms after the release completed, not right after it")
+                    else
+                      ZIO.log(s"The request after the race came ${waited.toMillis}ms after the release completed") *>
+                        ZIO.succeed(d.failure.fold(Response.text(answer))(badRequest))
+          yield response
 
-    request.url.queryParam("events") match
-      case Some(id) if id.nonEmpty =>
-        getOrCreate(id).flatMap(events)
+    (request.url.queryParam("attempt"), request.url.queryParam("release"), request.url.queryParam("after")) match
+      case (Some(id), _, _) if id.nonEmpty => getOrCreate(id).flatMap(attempt)
+      case (_, Some(id), _) if id.nonEmpty => getOrCreate(id).flatMap(release)
+      case (_, _, Some(id)) if id.nonEmpty => after(id)
       case _ =>
-        request.url.queryParam("check") match
-          case Some(id) if id.nonEmpty =>
-            check(id)
+        request.url.queryParams.map.keys.headOption.filterNot(_.isEmpty) match
+          case Some(id) => getOrCreate(id).flatMap(plain)
+          case None => ZIO.succeed(badRequest("You need to specify a query parameter"))
+
+
+  /*
+  Make 200 requests with at most 10 open at a time, opening a new one as soon as one completes.
+  The result request gets the answer only if all 200 completed, 10 were open at once, no more than 10 were ever open,
+  and the whole run took about as long as a window of 10 would.
+  */
+  case class Scenario13Data(
+    open: Int = 0,
+    peak: Int = 0,
+    completed: Int = 0,
+    firstAt: Option[Instant] = None,
+    lastDoneAt: Option[Instant] = None,
+    failure: Option[String] = None,
+  )
+
+  private val scenarioWindowGrace = 100.millis
+  private val scenario13Requests = 200
+  private val scenario13Window = 10
+  private val scenario13MaxDuration = 4.seconds
+
+  def scenario13(answer: String, sessions: ConcurrentMap[String, Ref[Scenario13Data]])(request: Request): ZIO[Any, Nothing, Response] =
+    def badRequest(message: String): Response =
+      Response(Status.BadRequest, body = Body.fromString(message))
+
+    def fail(data: Ref[Scenario13Data], message: String): ZIO[Any, Nothing, Unit] =
+      ZIO.log(message) *> data.update(d => d.copy(failure = d.failure.orElse(Some(message))))
+
+    // a request can arrive before the server sees the close of the one it replaces, so only an overrun that lasts counts
+    def overrun(data: Ref[Scenario13Data]): ZIO[Any, Nothing, Unit] =
+      (ZIO.sleep(scenarioWindowGrace) *> data.get.flatMap: d =>
+        ZIO.when(d.open > scenario13Window)(fail(data, s"${d.open} requests were open at once, more than $scenario13Window"))
+      ).forkDaemon.unit
+
+    def item(id: String): ZIO[Any, Nothing, Response] =
+      for
+        fresh <- Ref.make(Scenario13Data())
+        existing <- sessions.putIfAbsent(id, fresh)
+        data = existing.getOrElse(fresh)
+        now <- Clock.instant
+        open <- data.modify: d =>
+          val open = d.open + 1
+          (open, d.copy(open = open, peak = d.peak.max(open), firstAt = d.firstAt.orElse(Some(now))))
+        _ <- ZIO.when(open > scenario13Window)(overrun(data))
+        response <-
+          (for
+            latency <- Random.nextIntBetween(50, 151)
+            _ <- ZIO.sleep(latency.millis)
+            doneAt <- Clock.instant
+            completed <- data.modify(d => (d.completed + 1, d.copy(completed = d.completed + 1, lastDoneAt = Some(doneAt))))
+            _ <- ZIO.when(completed > scenario13Requests)(fail(data, s"More than $scenario13Requests requests were made"))
+          yield Response.text("ok"))
+            .onExit(_ => data.update(d => d.copy(open = d.open - 1)))
+      yield response
+
+    def result(id: String): ZIO[Any, Nothing, Response] =
+      sessions.remove(id).flatMap:
+        case None =>
+          ZIO.succeed(Response(Status.NotFound, body = Body.fromString("Unknown id")))
+        case Some(data) =>
+          data.get.flatMap: d =>
+            val duration = (for first <- d.firstAt; last <- d.lastDoneAt yield Duration.fromInterval(first, last)).getOrElse(Duration.Zero)
+            val failure = d.failure
+              .orElse(Option.when(d.completed != scenario13Requests)(s"${d.completed} of $scenario13Requests requests completed"))
+              .orElse(Option.when(d.peak < scenario13Window)(s"At most ${d.peak} requests were open at once, not $scenario13Window"))
+              .orElse(Option.when(duration > scenario13MaxDuration)(s"The requests took ${duration.toMillis}ms, too long for $scenario13Window open at a time"))
+            ZIO.log(s"$scenario13Requests requests took ${duration.toMillis}ms, at most ${d.peak} open at once") *>
+              ZIO.succeed(failure.fold(Response.text(answer))(badRequest))
+
+    request.url.queryParam("result") match
+      case Some(id) if id.nonEmpty => result(id)
+      case _ =>
+        request.url.queryParams.map.keys.headOption.filterNot(_.isEmpty) match
+          case Some(id) => item(id)
+          case None => ZIO.succeed(badRequest("You need to specify a query parameter"))
+
+
+  /*
+  Like scenario 13, but for 100 numbered items, and the first request for some items never gets a response.
+  Each request has a 1 second timeout, and an item whose request timed out is requested again.
+  A request counts as open until its connection closes, so a timeout that doesn't cancel the request overruns the window.
+  The result request gets the answer only if every item succeeded, the window was used and never overrun,
+  and every timed-out request was cancelled close to its timeout.
+  */
+  case class Scenario14Data(
+    open: Int = 0,
+    peak: Int = 0,
+    attempts: Map[Int, Int] = Map.empty,
+    succeeded: Set[Int] = Set.empty,
+    firstAt: Option[Instant] = None,
+    lastDoneAt: Option[Instant] = None,
+    failure: Option[String] = None,
+  )
+
+  case class Scenario14Session(hanging: Set[Int], data: Ref[Scenario14Data])
+
+  private val scenario14Items = 100
+  private val scenario14Hanging = 20
+  private val scenario14Window = 10
+  private val scenario14MinTimeout = 500.millis
+  private val scenario14MaxTimeout = 2.seconds
+  private val scenario14MaxDuration = 8.seconds
+
+  def scenario14(answer: String, sessions: ConcurrentMap[String, Scenario14Session])(request: Request): ZIO[Any, Nothing, Response] =
+    def badRequest(message: String): Response =
+      Response(Status.BadRequest, body = Body.fromString(message))
+
+    def fail(data: Ref[Scenario14Data], message: String): ZIO[Any, Nothing, Unit] =
+      ZIO.log(message) *> data.update(d => d.copy(failure = d.failure.orElse(Some(message))))
+
+    def getOrCreate(id: String): ZIO[Any, Nothing, Scenario14Session] =
+      for
+        shuffled <- Random.shuffle((0 until scenario14Items).toList)
+        data <- Ref.make(Scenario14Data())
+        fresh = Scenario14Session(shuffled.take(scenario14Hanging).toSet, data)
+        existing <- sessions.putIfAbsent(id, fresh)
+      yield existing.getOrElse(fresh)
+
+    // a request can arrive before the server sees the close of the one it replaces, so only an overrun that lasts counts
+    def overrun(data: Ref[Scenario14Data]): ZIO[Any, Nothing, Unit] =
+      (ZIO.sleep(scenarioWindowGrace) *> data.get.flatMap: d =>
+        ZIO.when(d.open > scenario14Window)(fail(data, s"${d.open} requests were open at once, more than $scenario14Window"))
+      ).forkDaemon.unit
+
+    def item(session: Scenario14Session, n: Int): ZIO[Any, Nothing, Response] =
+      val data = session.data
+      for
+        start <- Clock.instant
+        before <- data.modify: d =>
+          val open = d.open + 1
+          (d, d.copy(open = open, peak = d.peak.max(open), attempts = d.attempts.updated(n, d.attempts.getOrElse(n, 0) + 1), firstAt = d.firstAt.orElse(Some(start))))
+        _ <- ZIO.when(before.open + 1 > scenario14Window)(overrun(data))
+        hangs = session.hanging.contains(n) && before.attempts.getOrElse(n, 0) == 0
+        response <-
+          // an item can be requested again after it succeeded, when the response came just after the client's timeout
+          (if hangs then
+            // never responds; the client has to time out and cancel this request
+            (ZIO.sleep(scenario14MaxTimeout) *> fail(data, s"The request for item $n wasn't cancelled within ${scenario14MaxTimeout.toMillis}ms") *> ZIO.never)
+              .onExit: _ =>
+                Clock.instant.flatMap: end =>
+                  val openFor = Duration.fromInterval(start, end)
+                  ZIO.when(openFor < scenario14MinTimeout)(fail(data, s"The request for item $n was cancelled after ${openFor.toMillis}ms, before its 1s timeout"))
+          else
+            for
+              latency <- Random.nextIntBetween(50, 151)
+              _ <- ZIO.sleep(latency.millis)
+              doneAt <- Clock.instant
+              _ <- data.update(d => d.copy(succeeded = d.succeeded + n, lastDoneAt = Some(doneAt)))
+            yield Response.text("ok"))
+            .onExit(_ => data.update(d => d.copy(open = d.open - 1)))
+      yield response
+
+    def result(id: String): ZIO[Any, Nothing, Response] =
+      sessions.remove(id).flatMap:
+        case None =>
+          ZIO.succeed(Response(Status.NotFound, body = Body.fromString("Unknown id")))
+        case Some(session) =>
+          session.data.get.flatMap: d =>
+            val missing = (0 until scenario14Items).filterNot(d.succeeded.contains)
+            val duration = (for first <- d.firstAt; last <- d.lastDoneAt yield Duration.fromInterval(first, last)).getOrElse(Duration.Zero)
+            val failure = d.failure
+              .orElse(Option.when(missing.nonEmpty)(s"${missing.size} of $scenario14Items items didn't succeed, for example item ${missing.head}"))
+              .orElse(Option.when(d.peak < scenario14Window)(s"At most ${d.peak} requests were open at once, not $scenario14Window"))
+              .orElse(Option.when(duration > scenario14MaxDuration)(s"The requests took ${duration.toMillis}ms, too long for $scenario14Window open at a time"))
+            ZIO.log(s"$scenario14Items items took ${duration.toMillis}ms, at most ${d.peak} open at once") *>
+              ZIO.succeed(failure.fold(Response.text(answer))(badRequest))
+
+    request.url.queryParam("result") match
+      case Some(id) if id.nonEmpty => result(id)
+      case _ =>
+        request.url.queryParams.map.headOption match
+          case Some((id, values)) if id.nonEmpty =>
+            values.headOption.flatMap(_.toIntOption).filter(n => n >= 0 && n < scenario14Items) match
+              case Some(n) => getOrCreate(id).flatMap(item(_, n))
+              case None => ZIO.succeed(badRequest(s"The item must be a number from 0 to ${scenario14Items - 1}"))
           case _ =>
-            request.url.queryParams.map.keys.headOption.filterNot(_.isEmpty) match
-              case Some(id) =>
-                getOrCreate(id).flatMap(plain)
-              case None =>
-                ZIO.succeed(badRequest("You need to specify a query parameter"))
+            ZIO.succeed(badRequest("You need to specify a query parameter"))
+
+  /*
+  Make 5 concurrent requests that must all succeed. Once all 5 are open, one of them fails and the others never respond.
+  The failure must cancel the other requests promptly, and the result request must come after they're all closed.
+  */
+  case class Scenario15Data(arrived: Int = 0, open: Int = 0, failure: Option[String] = None)
+
+  case class Scenario15Session(failing: Int, allArrived: Promise[Nothing, Unit], failed: Promise[Nothing, Instant], data: Ref[Scenario15Data])
+
+  private val scenario15Requests = 5
+  private val scenario15Within = 500.millis
+
+  def scenario15(answer: String, sessions: ConcurrentMap[String, Scenario15Session])(request: Request): ZIO[Any, Nothing, Response] =
+    def badRequest(message: String): Response =
+      Response(Status.BadRequest, body = Body.fromString(message))
+
+    def fail(data: Ref[Scenario15Data], message: String): ZIO[Any, Nothing, Unit] =
+      ZIO.log(message) *> data.update(d => d.copy(failure = d.failure.orElse(Some(message))))
+
+    def getOrCreate(id: String): ZIO[Any, Nothing, Scenario15Session] =
+      for
+        failing <- Random.nextIntBetween(1, scenario15Requests + 1)
+        allArrived <- Promise.make[Nothing, Unit]
+        failed <- Promise.make[Nothing, Instant]
+        data <- Ref.make(Scenario15Data())
+        fresh = Scenario15Session(failing, allArrived, failed, data)
+        existing <- sessions.putIfAbsent(id, fresh)
+      yield existing.getOrElse(fresh)
+
+    def item(session: Scenario15Session): ZIO[Any, Nothing, Response] =
+      val data = session.data
+      data.modify(d => (d.arrived + 1, d.copy(arrived = d.arrived + 1, open = d.open + 1))).flatMap: num =>
+        val handle =
+          if num > scenario15Requests then
+            fail(data, s"More than $scenario15Requests requests were made").as(Response.status(Status.Conflict))
+          else
+            for
+              _ <- ZIO.when(num == scenario15Requests)(session.allArrived.succeed(()))
+              all <- session.allArrived.await.timeout(10.seconds)
+              response <-
+                if all.isEmpty then
+                  fail(data, s"Only ${num} requests were open at once, not $scenario15Requests").as(wrong)
+                else if num == session.failing then
+                  for
+                    _ <- ZIO.sleep(100.millis) // the other requests are now waiting
+                    now <- Clock.instant
+                    _ <- session.failed.succeed(now)
+                  yield Response(Status.InternalServerError, body = Body.fromString("failed"))
+                else
+                  // never responds; the failure has to cancel this request
+                  (session.failed.await *> ZIO.sleep(scenario15Within) *>
+                    fail(data, s"A request was still open ${scenario15Within.toMillis}ms after another one failed, so it wasn't cancelled") *>
+                    ZIO.never)
+                    .onExit: exit =>
+                      ZIO.when(exit.isFailure)(session.failed.isDone.flatMap: hasFailed =>
+                        ZIO.unless(hasFailed)(fail(data, "A request was cancelled before any request failed")))
+            yield response
+        handle.onExit(_ => data.update(d => d.copy(open = d.open - 1)))
+
+    def result(id: String): ZIO[Any, Nothing, Response] =
+      sessions.remove(id).flatMap:
+        case None =>
+          ZIO.succeed(Response(Status.NotFound, body = Body.fromString("Unknown id")))
+        case Some(session) =>
+          // a close can reach the server just after the request that follows it, so allow a moment for it
+          val allClosed = session.data.get.repeatUntil(_.open <= 0).timeout(100.millis).map(_.isDefined)
+          for
+            failed <- session.failed.isDone
+            closed <- allClosed
+            d <- session.data.get
+          yield
+            val failure = d.failure
+              .orElse(Option.when(!failed)("The result request was made before any request failed"))
+              .orElse(Option.when(!closed)(s"The result request was made while ${d.open} requests were still open"))
+            failure.fold(Response.text(answer))(badRequest)
+
+    request.url.queryParam("result") match
+      case Some(id) if id.nonEmpty => result(id)
+      case _ =>
+        request.url.queryParams.map.keys.headOption.filterNot(_.isEmpty) match
+          case Some(id) => getOrCreate(id).flatMap(item)
+          case None => ZIO.succeed(badRequest("You need to specify a query parameter"))
+
 
   def app(scenarios: Seq[Request => ZIO[Any, Nothing, Response]]): Routes[Any, Nothing] =
     val index = Routes:
@@ -618,6 +845,9 @@ object EasyRacerServer extends ZIOAppDefault:
           scenario10(answer(seed, 10), ConcurrentMap.empty.run),
           scenario11(answer(seed, 11), Session.make().run),
           scenario12(answer(seed, 12), ConcurrentMap.empty.run),
+          scenario13(answer(seed, 13), ConcurrentMap.empty.run),
+          scenario14(answer(seed, 14), ConcurrentMap.empty.run),
+          scenario15(answer(seed, 15), ConcurrentMap.empty.run),
         )
 
     val server =

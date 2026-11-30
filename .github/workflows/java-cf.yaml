@@ -6,15 +6,20 @@
     paths:
     - java-cf/**
     - .github/workflows/java-cf.yaml
+    - .github/scripts/verify.sh
   pull_request:
     paths:
     - java-cf/**
     - .github/workflows/java-cf.yaml
+    - .github/scripts/verify.sh
   workflow_run:
     workflows:
     - scenario-server
     types:
     - completed
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     runs-on: ubuntu-24.04
@@ -26,8 +31,10 @@ jobs:
         distribution: graalvm
         java-version: '25'
         cache: maven
-    - run: ./mvnw --batch-mode --no-transfer-progress verify
-      working-directory: java-cf
+    - name: Build
+      run: ./mvnw --batch-mode --no-transfer-progress package
+    - name: Verify scenarios
+      run: ../.github/scripts/verify.sh ./run.sh
     defaults:
       run:
         working-directory: java-cf

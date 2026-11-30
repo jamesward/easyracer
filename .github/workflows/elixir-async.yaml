@@ -6,15 +6,20 @@
     paths:
     - elixir-async/**
     - .github/workflows/elixir-async.yaml
+    - .github/scripts/verify.sh
   pull_request:
     paths:
     - elixir-async/**
     - .github/workflows/elixir-async.yaml
+    - .github/scripts/verify.sh
   workflow_run:
     workflows:
     - scenario-server
     types:
     - completed
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     runs-on: ubuntu-24.04
@@ -25,17 +30,10 @@ jobs:
       with:
         otp-version: '27.3'
         elixir-version: 1.18.3
-    - name: Cache mix deps and build
-      uses: actions/cache@v4
-      with:
-        path: |-
-          elixir-async/deps
-          elixir-async/_build
-        key: ${{ runner.os }}-mix-1.18.3-otp27.3-${{ hashFiles('elixir-async/mix.lock') }}
-        restore-keys: ${{ runner.os }}-mix-1.18.3-otp27.3-
-    - name: Install inotify-tools
-      run: sudo apt-get update && sudo apt-get install -y inotify-tools
-    - run: mix deps.get && mix test
+    - name: Build
+      run: MIX_ENV=prod mix escript.build
+    - name: Verify scenarios
+      run: ../.github/scripts/verify.sh ./easy_racer
     defaults:
       run:
         working-directory: elixir-async

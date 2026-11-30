@@ -6,15 +6,20 @@
     paths:
     - java-diesel/**
     - .github/workflows/java-diesel.yaml
+    - .github/scripts/verify.sh
   pull_request:
     paths:
     - java-diesel/**
     - .github/workflows/java-diesel.yaml
+    - .github/scripts/verify.sh
   workflow_run:
     workflows:
     - scenario-server
     types:
     - completed
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     runs-on: ubuntu-24.04
@@ -27,8 +32,10 @@ jobs:
         java-version: '25'
         cache: gradle
     - uses: gradle/actions/setup-gradle@v5
-    - run: ./gradlew test
-      working-directory: java-diesel
+    - name: Build
+      run: ./gradlew installDist
+    - name: Verify scenarios
+      run: ../.github/scripts/verify.sh build/install/java-diesel/bin/java-diesel
     defaults:
       run:
         working-directory: java-diesel

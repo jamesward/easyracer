@@ -6,15 +6,20 @@
     paths:
     - jruby-concurrent/**
     - .github/workflows/jruby-concurrent.yaml
+    - .github/scripts/verify.sh
   pull_request:
     paths:
     - jruby-concurrent/**
     - .github/workflows/jruby-concurrent.yaml
+    - .github/scripts/verify.sh
   workflow_run:
     workflows:
     - scenario-server
     types:
     - completed
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     runs-on: ubuntu-24.04
@@ -30,7 +35,8 @@ jobs:
         ruby-version: jruby
         bundler-cache: 'true'
         working-directory: jruby-concurrent
-    - run: bundle exec rake test
+    - name: Verify scenarios
+      run: ../.github/scripts/verify.sh jruby src/main/ruby/main.rb
     defaults:
       run:
         working-directory: jruby-concurrent
