@@ -8,6 +8,7 @@ import org.asynchttpclient.Dsl.*
 
 import java.lang.management.ManagementFactory
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 import scala.annotation.tailrec
@@ -81,7 +82,7 @@ object EasyRacerClient:
   def scenario5(scenarioUrl: Int => String)(using Async.Spawn): String =
     val url = scenarioUrl(5)
     def req = Future:
-      val resp = scenarioRequest(url).get
+      val resp = scenarioRequest(url).asyncGet
       require(200 until 400 contains resp.getStatusCode)
       resp.getResponseBody
     Seq(req, req).awaitFirstWithCancel
@@ -89,7 +90,7 @@ object EasyRacerClient:
   def scenario6(scenarioUrl: Int => String)(using Async.Spawn): String =
     val url = scenarioUrl(6)
     def req = Future:
-      val resp = scenarioRequest(url).get
+      val resp = scenarioRequest(url).asyncGet
       require(200 until 400 contains resp.getStatusCode)
       resp.getResponseBody
     Seq(req, req, req).awaitFirstWithCancel
@@ -185,13 +186,202 @@ object EasyRacerClient:
   // Or:
 //      Async.race(Async.race(req, req), req).await
 
+  def scenario12(scenarioUrl: Int => String)(using Async.Spawn): String =
+    val url = scenarioUrl(12)
+    val id = UUID.randomUUID().toString
+
+    // a request that is cancelled (its connection closed) when the calling future is cancelled
+    def get(url: String)(using Async): asynchttpclient.Response =
+      val ahcFuture = httpClient.prepareGet(url).execute()
+      Future
+        .withResolver[asynchttpclient.Response]: resolver =>
+          ahcFuture.addListener(
+            () =>
+              try resolver.resolve(ahcFuture.get)
+              catch
+                case e: ExecutionException => resolver.reject(e.getCause)
+                case other => resolver.reject(other),
+            null
+          )
+          resolver.onCancel(() => ahcFuture.cancel(true))
+        .link()
+        .await
+
+    // retries after the Retry-After delay (a cancellable sleep) until it gets a 200
+    @tailrec
+    def attempt(using Async): String =
+      val resp = get(s"$url?attempt=$id")
+      val retryAfter = Option(resp.getHeader("Retry-After")).flatMap(_.toLongOption)
+      (resp.getStatusCode, retryAfter) match
+        case (200, _) => resp.getResponseBody
+        case (503, Some(seconds)) =>
+          AsyncOperations.sleep(seconds.seconds)
+          attempt
+        case _ => throw IllegalStateException("invalid response")
+
+    def retrying(using Async) =
+      try attempt
+      // uninterruptible lets the release request do I/O after cancellation (it rethrows the cancellation once its body
+      // finishes), so this racer hasn't stopped until the release response arrives
+      finally uninterruptible(get(s"$url?release=$id"))
+
+    def plain(using Async) =
+      val resp = get(s"$url?$id")
+      require(resp.getStatusCode == 200)
+      resp.getResponseBody
+
+    // awaitFirstWithCancel only signals cancellation to the loser; leaving the group waits for it to stop, including
+    // its cleanup
+    Async.group:
+      Seq(Future(retrying), Future(plain)).awaitFirstWithCancel
+
+    get(s"$url?after=$id").getResponseBody
+
+  def scenario13(scenarioUrl: Int => String)(using Async.Spawn): String =
+    val url = scenarioUrl(13)
+    val id = UUID.randomUUID().toString
+
+    // a request that is cancelled (its connection closed) when the calling future is cancelled
+    def get(url: String)(using Async): asynchttpclient.Response =
+      val ahcFuture = httpClient.prepareGet(url).execute()
+      Future
+        .withResolver[asynchttpclient.Response]: resolver =>
+          ahcFuture.addListener(
+            () =>
+              try resolver.resolve(ahcFuture.get)
+              catch
+                case e: ExecutionException => resolver.reject(e.getCause)
+                case other => resolver.reject(other),
+            null
+          )
+          resolver.onCancel(() => ahcFuture.cancel(true))
+        .link()
+        .await
+
+    val permits = Semaphore(10)
+    Async.group:
+      val reqs = (1 to 200).map: _ =>
+        // wait until fewer than 10 requests are open
+        val permit = permits.acquire()
+        Future:
+          try
+            val resp = get(s"$url?$id")
+            require(resp.getStatusCode == 200)
+          finally permit.release()
+      reqs.awaitAllOrCancel
+
+    get(s"$url?result=$id").getResponseBody
+
+  def scenario14(scenarioUrl: Int => String)(using Async.Spawn): String =
+    val url = scenarioUrl(14)
+    val id = UUID.randomUUID().toString
+
+    // a request that is cancelled (its connection closed) when the calling future is cancelled
+    def get(url: String)(using Async): asynchttpclient.Response =
+      val ahcFuture = httpClient.prepareGet(url).execute()
+      Future
+        .withResolver[asynchttpclient.Response]: resolver =>
+          ahcFuture.addListener(
+            () =>
+              try resolver.resolve(ahcFuture.get)
+              catch
+                case e: ExecutionException => resolver.reject(e.getCause)
+                case other => resolver.reject(other),
+            null
+          )
+          resolver.onCancel(() => ahcFuture.cancel(true))
+        .link()
+        .await
+
+    val permits = Semaphore(10)
+
+    // each attempt holds a permit; withTimeout cancels the request (closing its connection) before the permit is released
+    @tailrec
+    def item(n: Int)(using Async): String =
+      val permit = permits.acquire()
+      val body =
+        try
+          withTimeoutOption(1.second):
+            val resp = get(s"$url?$id=$n")
+            require(resp.getStatusCode == 200)
+            resp.getResponseBody
+        finally permit.release()
+      body match
+        case Some(value) => value
+        case None => item(n) // timed out: request the item again
+
+    Async.group:
+      (0 until 100).map(n => Future(item(n))).awaitAllOrCancel
+
+    get(s"$url?result=$id").getResponseBody
+
+  def scenario15(scenarioUrl: Int => String)(using Async.Spawn): String =
+    val url = scenarioUrl(15)
+    val id = UUID.randomUUID().toString
+
+    // a request that is cancelled (its connection closed) when the calling future is cancelled
+    def get(url: String)(using Async): asynchttpclient.Response =
+      val ahcFuture = httpClient.prepareGet(url).execute()
+      Future
+        .withResolver[asynchttpclient.Response]: resolver =>
+          ahcFuture.addListener(
+            () =>
+              try resolver.resolve(ahcFuture.get)
+              catch
+                case e: ExecutionException => resolver.reject(e.getCause)
+                case other => resolver.reject(other),
+            null
+          )
+          resolver.onCancel(() => ahcFuture.cancel(true))
+        .link()
+        .await
+
+    def req(using Async) =
+      val resp = get(s"$url?$id")
+      if resp.getStatusCode != 200 then throw IllegalStateException("request failed")
+      resp.getResponseBody
+
+    // awaitAllOrCancel cancels the other requests as soon as one fails; leaving the group waits for them to stop
+    try
+      Async.group:
+        Seq.fill(5)(Future(req)).awaitAllOrCancel
+    catch
+      case _: IllegalStateException => () // expected: one of the requests fails
+
+    get(s"$url?result=$id").getResponseBody
+
   def scenarios: Seq[(Int => String) => Async.Spawn ?=> String] = Seq(
-    scenario1, scenario2, scenario3, scenario4, scenario5, scenario6, scenario7, scenario8, scenario9, scenario10, scenario11
+    scenario1, scenario2, scenario3, scenario4, scenario5, scenario6, scenario7, scenario8, scenario9, scenario10, scenario11,
+    scenario12, scenario13, scenario14, scenario15
   )
 
-@main def run(): Unit =
+// With no arguments, runs all scenarios against http://localhost:8080
+// With a scenario number and a base URL, runs that scenario and prints its result
+@main def run(args: String*): Unit =
   import EasyRacerClient.*
-  def scenarioUrl(scenario: Int) = s"http://localhost:8080/$scenario"
-  scenarios.foreach: s =>
-    Async.blocking:
-      println(s(scenarioUrl))
+  val status = args match
+    case Seq(num, baseUrl) =>
+      num.toIntOption.filter(n => n >= 1 && n <= scenarios.size) match
+        case Some(n) =>
+          def scenarioUrl(scenario: Int) = s"${baseUrl.stripSuffix("/")}/$scenario"
+          try
+            println(Async.blocking(scenarios(n - 1)(scenarioUrl)))
+            0
+          catch
+            case e: Exception =>
+              e.printStackTrace()
+              1
+        case None =>
+          Console.err.println(s"Unknown scenario: $num")
+          2
+    case Seq() =>
+      def scenarioUrl(scenario: Int) = s"http://localhost:8080/$scenario"
+      scenarios.foreach: s =>
+        Async.blocking:
+          println(s(scenarioUrl))
+      0
+    case _ =>
+      Console.err.println("usage: scala-gears [<scenario 1-15> <base url>]")
+      2
+  // exit even if leftover tasks or connections remain (the HTTP client's threads aren't daemon threads)
+  sys.exit(status)

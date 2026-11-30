@@ -6,3 +6,6 @@ elm-stuff
 .idea
 .vscode
 
+
+# npm
+node_modules

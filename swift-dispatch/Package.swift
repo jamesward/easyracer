@@ -8,18 +8,12 @@ let package = Package(
     platforms: [
         .macOS(.v10_14)
     ],
-    dependencies: [
-        .package(url: "https://github.com/alexsteinerde/docker-client-swift.git", branch: "main"),
+    products: [
+        .executable(name: "easyracer", targets: ["EasyRacer"])
     ],
     targets: [
         .executableTarget(
             name: "EasyRacer",
-            dependencies: []),
-        .testTarget(
-            name: "EasyRacerTests",
-            dependencies: [
-                "EasyRacer",
-                .product(name: "DockerClientSwift", package: "docker-client-swift")
-            ])
+            dependencies: [])
     ]
 )

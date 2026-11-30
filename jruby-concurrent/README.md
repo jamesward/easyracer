@@ -1,15 +1,28 @@
 # JRuby + concurrent-ruby
 
-Scenarios live under `src/main/ruby`; integration tests under `src/test/ruby`. HTTP races use **concurrent-ruby** and **Testcontainers Ruby** ([testcontainers-ruby](https://github.com/testcontainers/testcontainers-ruby)).
+Scenarios live in `src/main/ruby/info/jab/easyracer/scenarios.rb`, and the entry point is `src/main/ruby/main.rb`. HTTP races use **concurrent-ruby** futures on a virtual-thread executor.
 
----
+Requires JRuby on JDK 25 or later. On JDK 21, blocking socket I/O pins virtual threads to at most 256 carrier threads, so scenario 3 can't open its 10,000 connections. `shell.nix` provides JRuby on JDK 25 (`nix-shell`).
 
-##  How to run in local
+Install the gems:
+```
+bundle config set --local path vendor/bundle
+bundle install
+```
 
-```bash
-cd jruby-concurrent
-jruby -S bundle install
-jruby -S bundle exec rake test
+Run all scenarios against a manually started scenario server on `localhost:8080`:
+```
+jruby src/main/ruby/main.rb
+```
+
+Run one scenario:
+```
+jruby src/main/ruby/main.rb 4 http://localhost:8080
+```
+
+Verify all scenarios against a scenario server started with a random seed:
+```
+../.github/scripts/verify.sh jruby src/main/ruby/main.rb
 ```
 
 ## References
@@ -17,6 +30,4 @@ jruby -S bundle exec rake test
 - https://www.ruby-lang.org/en/
 - https://github.com/ruby-concurrency/concurrent-ruby
 - https://guides.rubygems.org/gemfile/
-- https://github.com/ruby/rake
 - https://www.jruby.org/
-- https://github.com/testcontainers/testcontainers-ruby

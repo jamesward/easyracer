@@ -2,8 +2,7 @@
 // Distributed under the terms of the MIT License
 
 plugins {
-  id 'java'
-  id 'jacoco'
+  id 'application'
   id 'com.diffplug.eclipse.apt' version '4.4.1'
   id 'net.ltgt.errorprone' version '5.2.0'
 }
@@ -31,10 +30,6 @@ tasks.withType(JavaCompile) {
   }
 }
 
-jacoco {
-  toolVersion = '0.8.16'
-}
-
 repositories {
   mavenLocal()
   mavenCentral()
@@ -49,29 +44,8 @@ dependencies {
   compileOnly("org.jspecify:jspecify:1.0.1")
   annotationProcessor("com.github.tonivade:diesel:$diesel_version")
   implementation("com.github.tonivade:diesel:$diesel_version")
-
-  testImplementation platform("org.junit:junit-bom:$junit_version")
-  testImplementation "org.junit.jupiter:junit-jupiter-engine"
-  testRuntimeOnly "org.junit.platform:junit-platform-launcher"
-  
-  testImplementation platform("org.testcontainers:testcontainers-bom:$testcontainers_version")
-  testImplementation "org.testcontainers:testcontainers"
-  testImplementation "org.testcontainers:testcontainers-junit-jupiter"
 }
 
-test {
-  useJUnitPlatform()
-
-  reports {
-    html.required = true
-  }
+application {
+  mainClass = 'es.tonivade.racer.Main'
 }
-
-jacocoTestReport {
-  reports {
-    xml.required = true
-    html.required = true
-    xml.outputLocation = file("${buildDir}/reports/jacoco/report.xml")
-  }
-}
-

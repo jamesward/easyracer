@@ -1,9 +1,11 @@
 import org.apache.pekko.NotUsed
 import org.apache.pekko.http.scaladsl.model.*
+import org.apache.pekko.http.scaladsl.model.headers.RawHeader
 import org.apache.pekko.stream.scaladsl.{Flow, Keep, Source}
 import org.asynchttpclient.{AsyncHttpClient, ListenableFuture}
 
 import scala.concurrent.{ExecutionContext, Future}
+import scala.jdk.CollectionConverters.*
 import scala.jdk.FutureConverters.*
 
 extension (client: AsyncHttpClient)
@@ -21,7 +23,7 @@ extension (client: AsyncHttpClient)
       .map: ahcResp =>
         HttpResponse(
           status = ahcResp.getStatusCode,
-          headers = Nil,
+          headers = ahcResp.getHeaders.asScala.map(header => RawHeader(header.getKey, header.getValue)).toList,
           entity = HttpEntity(ahcResp.getResponseBody),
           protocol = HttpProtocols.`HTTP/1.1`
         )

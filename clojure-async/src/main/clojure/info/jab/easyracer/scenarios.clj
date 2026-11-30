@@ -3,12 +3,15 @@
 
   See https://github.com/jamesward/easyracer for the scenario specs.
 
-  Each scenario function takes a base URL string and returns either
-  :right (success) or :left (failure)."
+  Each scenario function takes a base URL string and returns the
+  scenario's result: the winning response body, or nil if no racer won."
   (:require
     [babashka.http-client :as client]
-    [clojure.core.async :as async])
+    [clojure.core.async :as async]
+    [clojure.string :as str])
   (:import
+    (java.net URI)
+    (java.net.http HttpClient HttpRequest HttpResponse HttpResponse$BodyHandlers)
     (java.security MessageDigest)
     (java.time Instant)
     (java.util Random)
@@ -46,14 +49,14 @@
   @virtual-executor)
 
 (defn http-ok?
-  "Check if a response indicates success (200 + \"right\" body)."
-  [{:keys [status body]}]
-  (and (= 200 status) (= "right" body)))
+  "Check if a response indicates success (200)."
+  [{:keys [status]}]
+  (= 200 status))
 
 (defn response->verdict
-  "Convert an HTTP response map to :right or :left."
+  "Convert an HTTP response map to its body if it won, or ::lose."
   [resp]
-  (if (http-ok? resp) :right :left))
+  (if (http-ok? resp) (:body resp) ::lose))
 
 (defn get-sync
   "Synchronous HTTP GET with consistent exception handling."
@@ -78,7 +81,7 @@
             opts))))
 
 (defn- cf->chan
-  "Adapt CompletableFuture<response-map> to channel producing :right/:left."
+  "Adapt CompletableFuture<response-map> to channel producing a winning body or ::lose."
   [^CompletableFuture cf]
   (let [c (async/chan 1)]
     (.whenComplete cf
@@ -86,15 +89,15 @@
         (accept [_ result ex]
           (.info logger "Async response handler completed")
           (let [v (cond
-                    ex     :left
+                    ex     ::lose
                     result (response->verdict result)
-                    :else  :left)]
+                    :else  ::lose)]
             (async/put! c v)
             (async/close! c)))))
     c))
 
 (defn race-futures
-  "Race CompletableFutures and return first :right, else :left.
+  "Race CompletableFutures and return the first 200 response's body, else nil.
    Pending futures are cancelled to force connection cleanup."
   [futures]
   (let [futures (vec futures)
@@ -102,11 +105,11 @@
         winner  (async/<!!
                   (async/go-loop [pending (vec (map vector futures chans))]
                     (if (empty? pending)
-                      :left
+                      nil
                       (let [pending-chans (mapv second pending)
                             [v ch] (async/alts! pending-chans)]
-                        (if (= :right v)
-                          :right
+                        (if (string? v)
+                          v
                           (recur (filterv #(not= (second %) ch) pending)))))))]
     (doseq [^CompletableFuture cf futures]
       (when-not (.isDone cf)
@@ -237,8 +240,8 @@
     (race-futures [(resource-flow) (resource-flow)])))
 
 (defn scenario-9
-  "Make 10 concurrent requests; 5 return 200 with a single letter.
-   Concatenated in response-arrival order they spell 'right'."
+  "Make 10 concurrent requests; some return 200 with part of the answer.
+   Concatenated in response-arrival order they form the answer."
   [base-url]
   (.info logger "Scenario 9")
   (let [url (str base-url "/9")
@@ -258,7 +261,7 @@
                      (sort-by :at)
                      (map #(:body (:resp %)))
                      (apply str))]
-    (if (= "right" results) :right :left)))
+    results))
 
 (defn scenario-10
   "Run a CPU-heavy task in parallel with a load-reporting loop, then
@@ -305,13 +308,13 @@
                      (cond
                        (and (>= status 200) (< status 300))
                        (do (vreset! cancelled true)
-                           (if (= "right" body) :right :left))
+                           body)
 
                        (and (>= status 300) (< status 400))
                        (do (Thread/sleep 1000) (recur))
 
                        :else
-                       (do (vreset! cancelled true) :left)))))
+                       (do (vreset! cancelled true) nil)))))
           result (poll)]
       ;; Make sure the blocker is fully done so the server knows the loser left.
       (try (.join blocker-cf) (catch Exception _))
@@ -329,13 +332,229 @@
                          (get [_]
                           (let [v (race-futures
                                      [(get-async url) (get-async url)])]
-                            ;; race-futures returns :right/:left; we need
-                            ;; to feed the outer race a "response-shaped"
+                            ;; race-futures returns the winning body or nil;
+                            ;; we need to feed the outer race a "response-shaped"
                             ;; map so cf->chan can interpret it.
-                            (if (= :right v)
-                               {:status 200 :body "right"}
+                            (if v
+                               {:status 200 :body v}
                                {:status 500 :body ""}))))
                        ^java.util.concurrent.Executor (executor))]
     (race-futures
       [inner-future
        (get-async url)])))
+
+(defn scenario-12
+  "Race a retrying request against a plain one. Racer 1 waits for each
+   Retry-After with alts!! on a timeout channel and the race's cancel
+   channel, so losing cancels it while it waits. Its finally block makes the
+   release request, and the race waits for both racers to stop before the
+   after request, whose body is the result."
+  [base-url]
+  (.info logger "Scenario 12")
+  (let [^HttpClient client (:client @http-client)
+        id     (str (random-uuid))
+        cancel (async/chan)
+        send-async (fn [url]
+                     (.sendAsync client (.build (HttpRequest/newBuilder (URI. url)))
+                                 (HttpResponse$BodyHandlers/ofString)))
+        ;; Sends a request and blocks until its response arrives, or until
+        ;; `cancel` closes, in which case the request is cancelled, which
+        ;; closes its connection, and nil is returned.
+        get!   (fn [url]
+                 (let [^CompletableFuture cf (send-async url)
+                       done (async/promise-chan)]
+                   (.whenComplete cf
+                     (reify BiConsumer
+                       (accept [_ resp ex]
+                         (async/put! done (if ex {:ex ex} {:resp resp})))))
+                   (let [[v ch] (async/alts!! [cancel done] :priority true)]
+                     (if (= ch cancel)
+                       (do (.cancel cf true) nil)
+                       (:resp v)))))
+        racer-1
+        (async/thread
+          (try
+            (loop []
+              (when-let [^HttpResponse resp (get! (str base-url "/12?attempt=" id))]
+                (let [retry-after (.orElse (.firstValue (.headers resp) "Retry-After") nil)]
+                  (cond
+                    (= 200 (.statusCode resp))
+                    (.body resp)
+
+                    (and (= 503 (.statusCode resp)) retry-after)
+                    (let [[_ ch] (async/alts!! [cancel (async/timeout (* 1000 (parse-long retry-after)))]
+                                               :priority true)]
+                      (when-not (= ch cancel)
+                        (recur)))
+
+                    :else nil))))
+            (catch Exception e
+              (.info logger (str "Scenario 12: racer 1 failed: " e))
+              nil)
+            (finally
+              ;; Runs however racer 1 stops; racer 1 hasn't stopped until
+              ;; the release response arrives.
+              (.info logger "Scenario 12: racer 1 stopped, releasing")
+              (try
+                (.send client (.build (HttpRequest/newBuilder (URI. (str base-url "/12?release=" id))))
+                       (HttpResponse$BodyHandlers/ofString))
+                (catch Exception e
+                  (.info logger (str "Scenario 12: release failed: " e)))))))
+        racer-2
+        (async/thread
+          (try
+            (when-let [^HttpResponse resp (get! (str base-url "/12?" id))]
+              (when (= 200 (.statusCode resp))
+                (.body resp)))
+            (catch Exception _ nil)))]
+    ;; The first racer to return a body wins (a racer that loses returns nil,
+    ;; which closes its channel).
+    (loop [pending #{racer-1 racer-2}]
+      (when (seq pending)
+        (let [[v ch] (async/alts!! (vec pending))]
+          (when (nil? v)
+            (recur (disj pending ch))))))
+    ;; Cancel the loser and wait until both racers, including racer 1's
+    ;; release, have stopped.
+    (async/close! cancel)
+    (async/<!! racer-1)
+    (async/<!! racer-2)
+    (.body ^HttpResponse
+           (.send client (.build (HttpRequest/newBuilder (URI. (str base-url "/12?after=" id))))
+                  (HttpResponse$BodyHandlers/ofString)))))
+
+(defn scenario-13
+  "Make 200 requests with at most 10 open at a time. A channel holding 10
+   tokens bounds the window: a request takes a token before it's sent, and
+   puts it back when it completes."
+  [base-url]
+  (.info logger "Scenario 13")
+  (let [^HttpClient client (:client @http-client)
+        id      (str (random-uuid))
+        request (.build (HttpRequest/newBuilder (URI. (str base-url "/13?" id))))
+        tokens  (async/chan 10)
+        done    (async/chan 200)]
+    (dotimes [_ 10] (async/>!! tokens :token))
+    (dotimes [_ 200]
+      ;; wait until fewer than 10 requests are open
+      (async/<!! tokens)
+      (.whenComplete (.sendAsync client request (HttpResponse$BodyHandlers/ofString))
+        (reify BiConsumer
+          (accept [_ _resp _ex]
+            (async/put! tokens :token)
+            (async/put! done :done)))))
+    (dotimes [_ 200] (async/<!! done))
+    (.body ^HttpResponse
+           (.send client (.build (HttpRequest/newBuilder (URI. (str base-url "/13?result=" id))))
+                  (HttpResponse$BodyHandlers/ofString)))))
+
+(defn scenario-14
+  "Request items 0 to 99 with at most 10 open at a time, using a channel of
+   10 tokens. Each item is a go loop; each attempt races its response
+   against a 1 s timeout channel with alts!. On timeout, the request's
+   CompletableFuture is cancelled, which closes its connection, before the
+   token is put back and the item is requested again."
+  [base-url]
+  (.info logger "Scenario 14")
+  (let [^HttpClient client (:client @http-client)
+        id     (str (random-uuid))
+        tokens (async/chan 10)
+        request-item
+        (fn [item]
+          (let [request (.build (HttpRequest/newBuilder (URI. (str base-url "/14?" id "=" item))))]
+            (async/go-loop []
+              (async/<! tokens)
+              (let [^CompletableFuture cf (.sendAsync client request (HttpResponse$BodyHandlers/ofString))
+                    done      (async/promise-chan)
+                    _         (.whenComplete cf
+                                (reify BiConsumer
+                                  (accept [_ resp ex]
+                                    (async/put! done (if ex {:ex ex} {:resp resp})))))
+                    timed-out (async/timeout 1000)
+                    [v ch]    (async/alts! [done timed-out])]
+                (when (= ch timed-out)
+                  (.cancel cf true))
+                (async/>! tokens :token)
+                (cond
+                  (= ch timed-out)
+                  (do (.info logger (str "Scenario 14: item " item " timed out, retrying"))
+                      (recur))
+
+                  (and (:resp v) (= 200 (.statusCode ^HttpResponse (:resp v))))
+                  :ok
+
+                  :else
+                  (do (.info logger (str "Scenario 14: item " item " failed: " (or (:ex v) (.statusCode ^HttpResponse (:resp v)))))
+                      :failed))))))]
+    (dotimes [_ 10] (async/>!! tokens :token))
+    (async/<!! (async/into [] (async/merge (mapv request-item (range 100)))))
+    (.body ^HttpResponse
+           (.send client (.build (HttpRequest/newBuilder (URI. (str base-url "/14?result=" id))))
+                  (HttpResponse$BodyHandlers/ofString)))))
+
+(defn scenario-15
+  "Make 5 requests that must all succeed, failing fast: each request is a go
+   block that races its response against a shared cancel channel. The first
+   failure closes the cancel channel, so the other go blocks cancel their
+   requests' CompletableFutures, which closes their connections. The result
+   request is made once all 5 go blocks have stopped."
+  [base-url]
+  (.info logger "Scenario 15")
+  (let [^HttpClient client (:client @http-client)
+        id      (str (random-uuid))
+        request (.build (HttpRequest/newBuilder (URI. (str base-url "/15?" id))))
+        cancel  (async/chan)
+        task    (fn []
+                  (let [^CompletableFuture cf (.sendAsync client request (HttpResponse$BodyHandlers/ofString))
+                        done (async/promise-chan)]
+                    (.whenComplete cf
+                      (reify BiConsumer
+                        (accept [_ resp ex]
+                          (async/put! done (if ex {:ex ex} {:resp resp})))))
+                    (async/go
+                      (let [[v ch] (async/alts! [cancel done] :priority true)]
+                        (cond
+                          (= ch cancel)
+                          (do (.cancel cf true) :cancelled)
+
+                          (and (:resp v) (= 200 (.statusCode ^HttpResponse (:resp v))))
+                          :ok
+
+                          :else
+                          (do (async/close! cancel) :failed))))))
+        results (async/<!! (async/into [] (async/merge (vec (repeatedly 5 task)))))]
+    (.info logger (str "Scenario 15: " results))
+    (.body ^HttpResponse
+           (.send client (.build (HttpRequest/newBuilder (URI. (str base-url "/15?result=" id))))
+                  (HttpResponse$BodyHandlers/ofString)))))
+
+;; ---------------------------------------------------------------------------
+;; Entry point
+;; ---------------------------------------------------------------------------
+
+(def scenarios
+  [scenario-1 scenario-2 scenario-3 scenario-4 scenario-5 scenario-6
+   scenario-7 scenario-8 scenario-9 scenario-10 scenario-11 scenario-12
+   scenario-13 scenario-14 scenario-15])
+
+(defn -main
+  "With no arguments, runs all scenarios against http://localhost:8080.
+   With a scenario number and a base URL, runs that scenario and prints its result."
+  [& args]
+  (let [[base-url to-run]
+        (case (count args)
+          0 ["http://localhost:8080" scenarios]
+          2 (let [n (parse-long (first args))]
+              (if (and n (<= 1 n (count scenarios)))
+                [(str/replace (second args) #"/+$" "") [(nth scenarios (dec n))]]
+                (do (binding [*out* *err*]
+                      (println "usage: easyracer [<scenario 1-15> <base url>]"))
+                    (System/exit 2))))
+          (do (binding [*out* *err*]
+                (println "usage: easyracer [<scenario 1-15> <base url>]"))
+              (System/exit 2)))]
+    (doseq [scenario to-run]
+      (println (scenario base-url)))
+    (flush)
+    ;; leftover requests or threads must not keep the JVM running
+    (System/exit 0)))

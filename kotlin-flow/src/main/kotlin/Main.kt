@@ -8,13 +8,17 @@ import io.ktor.client.statement.*
 import io.ktor.http.*
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.time.delay
+import kotlinx.coroutines.withContext
 import java.lang.management.ManagementFactory
 import java.security.MessageDigest
 import java.time.Duration
 import java.util.*
 import kotlin.random.Random
+import kotlin.system.exitProcess
 import kotlin.time.Duration.Companion.seconds
 
 val client = HttpClient(CIO) {
@@ -140,6 +144,90 @@ suspend fun scenario11(url: (Int) -> String): String {
     return merge(merge(req, req), req).first()
 }
 
+suspend fun scenario12(url: (Int) -> String): String {
+    val id = UUID.randomUUID().toString()
+
+    class RetryAfter(val seconds: Long) : Exception()
+
+    // retries after the Retry-After delay; when it stops for any reason, its cleanup makes the release request
+    val retrying = flow { emit(client.get(url(12) + "?attempt=$id")) }
+        .map { resp ->
+            val retryAfter = resp.headers[HttpHeaders.RetryAfter]?.toLongOrNull()
+            if (resp.status.isSuccess()) resp.bodyAsText()
+            else if (resp.status == HttpStatusCode.ServiceUnavailable && retryAfter != null) throw RetryAfter(retryAfter)
+            else throw Exception("invalid response")
+        }
+        .retryWhen { cause, _ ->
+            if (cause is RetryAfter) {
+                delay(Duration.ofSeconds(cause.seconds)) // cancelled when this racer loses
+                true
+            } else false
+        }
+        .onCompletion {
+            // NonCancellable so the cleanup can still make a request after this racer was cancelled
+            withContext(NonCancellable) {
+                client.get(url(12) + "?release=$id").bodyAsText()
+            }
+        }
+
+    val plain = flow { emit(client.get(url(12) + "?$id")) }.filter { it.status.isSuccess() }.map { it.bodyAsText() }
+
+    // first() cancels the loser, and merge only completes once the loser, including its cleanup, has stopped
+    merge(retrying, plain).first()
+
+    return client.get(url(12) + "?after=$id").bodyAsText()
+}
+
+suspend fun scenario13(url: (Int) -> String): String {
+    val id = UUID.randomUUID().toString()
+
+    // at most 10 requests are open, and the next opens as soon as one completes
+    (1..200).asFlow()
+        .flatMapMerge(concurrency = 10) {
+            flow { emit(client.get(url(13) + "?$id").bodyAsText()) }
+        }
+        .collect()
+
+    return client.get(url(13) + "?result=$id").bodyAsText()
+}
+
+suspend fun scenario14(url: (Int) -> String): String {
+    val id = UUID.randomUUID().toString()
+
+    // at most 10 items are in flight; each request times out after 1 second and is retried
+    (0 until 100).asFlow()
+        .flatMapMerge(concurrency = 10) { item ->
+            flow {
+                val resp = client.get(url(14) + "?$id=$item")
+                if (resp.status.isSuccess()) emit(resp.bodyAsText())
+                else throw Exception("invalid response")
+            }
+                // the timeout cancels the request, which closes its connection before the retry
+                .timeout(1.seconds)
+                .retry { it is TimeoutCancellationException }
+        }
+        .collect()
+
+    return client.get(url(14) + "?result=$id").bodyAsText()
+}
+
+suspend fun scenario15(url: (Int) -> String): String {
+    val id = UUID.randomUUID().toString()
+
+    val req = flow {
+        val resp = client.get(url(15) + "?$id")
+        if (resp.status.isSuccess()) emit(resp.bodyAsText())
+        else error("request failed")
+    }
+
+    // a failed request fails the merge, which cancels the other requests and waits for them to stop
+    List(5) { req }.merge()
+        .catch { if (it !is IllegalStateException) throw it } // expected: one of the requests fails
+        .collect()
+
+    return client.get(url(15) + "?result=$id").bodyAsText()
+}
+
 val scenarios = listOf(
     ::scenario1,
     ::scenario2,
@@ -152,13 +240,40 @@ val scenarios = listOf(
     ::scenario9,
     ::scenario10,
     ::scenario11,
+    ::scenario12,
+    ::scenario13,
+    ::scenario14,
+    ::scenario15,
 )
 
 suspend fun results(url: (Int) -> String) = scenarios.map {
     it(url)
 }
 
-suspend fun main() {
-    fun url(scenario: Int) = "http://localhost:8080/$scenario"
-    println(results(::url))
+// With no arguments, runs all scenarios against http://localhost:8080
+// With a scenario number and a base URL, runs that scenario and prints its result
+suspend fun main(args: Array<String>) {
+    when (args.size) {
+        0 -> {
+            fun url(scenario: Int) = "http://localhost:8080/$scenario"
+            println(results(::url))
+        }
+        2 -> {
+            val scenario = args[0].toIntOrNull()?.takeIf { it in 1..scenarios.size }
+            if (scenario == null) {
+                System.err.println("Unknown scenario: ${args[0]}")
+                exitProcess(2)
+            }
+            val baseUrl = args[1].trimEnd('/')
+            fun url(scenario: Int) = "$baseUrl/$scenario"
+            println(scenarios[scenario - 1](::url))
+        }
+        else -> {
+            System.err.println("usage: kotlin-flow [<scenario 1-15> <base url>]")
+            exitProcess(2)
+        }
+    }
+    client.close()
+    // exit even if leftover requests are still running
+    exitProcess(0)
 }

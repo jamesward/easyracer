@@ -161,10 +161,21 @@ public struct EasyRacer {
         let resultLock: NSLock = NSLock()
         expectedResponsesGroup.enter() // Expecting one response
         
+        // Creating sessions concurrently, as creating 10,000 sessions one by one is slow on Linux
+        var optionalURLSessions: [URLSession?] = Array(repeating: nil, count: 10_000)
+        let urlSessionsLock: NSLock = NSLock()
+        DispatchQueue.concurrentPerform(iterations: optionalURLSessions.count) { idx in
+            let urlSession: URLSession = URLSession(configuration: urlSessionCfg)
+            urlSessionsLock.lock()
+            defer { urlSessionsLock.unlock() }
+            optionalURLSessions[idx] = urlSession
+        }
+        let urlSessions: [URLSession] = optionalURLSessions.compactMap { $0 }
+        
         // Set up HTTP requests without executing
-        let dataTasks: [URLSessionDataTask] = (1...10_000)
-            .map { _ in
-                URLSession(configuration: urlSessionCfg).bodyTextTask(with: url) { bodyText in
+        let dataTasks: [URLSessionDataTask] = urlSessions
+            .map { urlSession in
+                urlSession.bodyTextTask(with: url) { bodyText in
                     if case let .success(text) = bodyText {
                         resultLock.lock()
                         defer { resultLock.unlock() }
@@ -179,9 +190,12 @@ public struct EasyRacer {
             }
         
         // Executing requests, adding them to the DispatchGroup
-        for dataTask in dataTasks {
+        // Resuming concurrently, as resuming 10,000 tasks one by one is very slow on Linux
+        for _ in dataTasks {
             allRequestsGroup.enter()
-            dataTask.resume()
+        }
+        DispatchQueue.concurrentPerform(iterations: dataTasks.count) { idx in
+            dataTasks[idx].resume()
         }
         
         // Got what we wanted, cancel remaining requests
@@ -701,6 +715,420 @@ public struct EasyRacer {
         }
     }
     
+    func scenario12(scenarioHandler: @escaping @Sendable (String?) -> Void) {
+        let url: URL = baseURL.appendingPathComponent("12")
+        let urlSession: URLSession = URLSession(configuration: .ephemeral)
+        let id: String = UUID().uuidString
+        let allRacersGroup: DispatchGroup = DispatchGroup()
+        let stateLock: NSLock = NSLock()
+        
+        guard
+            let urlComps: URLComponents = URLComponents(
+                url: url, resolvingAgainstBaseURL: false
+            )
+        else {
+            scenarioHandler(nil)
+            return
+        }
+        
+        // Build URLs
+        var attemptURLComps = urlComps
+        attemptURLComps.queryItems = [URLQueryItem(name: "attempt", value: id)]
+        var releaseURLComps = urlComps
+        releaseURLComps.queryItems = [URLQueryItem(name: "release", value: id)]
+        var plainURLComps = urlComps
+        plainURLComps.queryItems = [URLQueryItem(name: id, value: nil)]
+        var afterURLComps = urlComps
+        afterURLComps.queryItems = [URLQueryItem(name: "after", value: id)]
+        
+        guard
+            let attemptURL: URL = attemptURLComps.url,
+            let releaseURL: URL = releaseURLComps.url,
+            let plainURL: URL = plainURLComps.url,
+            let afterURL: URL = afterURLComps.url
+        else {
+            scenarioHandler(nil)
+            return
+        }
+        
+        // Racer 1 (retrying request) state, guarded by stateLock
+        var retryingCancelled: Bool = false
+        var retryingStopped: Bool = false
+        var attemptDataTask: URLSessionDataTask? = nil
+        var retryWorkItem: DispatchWorkItem? = nil
+        
+        // Racer 2 (plain request), set up below
+        var plainDataTask: URLSessionDataTask? = nil
+        
+        // Stops racer 1 (once). Its cleanup is the release request, and
+        // racer 1 hasn't stopped until the release response arrives
+        func stopRetrying() {
+            stateLock.lock()
+            if retryingStopped {
+                stateLock.unlock()
+                return
+            }
+            retryingStopped = true
+            stateLock.unlock()
+            
+            urlSession.dataTask(with: releaseURL) { _, _, _ in
+                allRacersGroup.leave()
+            }.resume()
+        }
+        
+        // Cancels racer 1: cancels the pending retry or the request in progress, then cleans up
+        func cancelRetrying() {
+            stateLock.lock()
+            retryingCancelled = true
+            let dataTask = attemptDataTask
+            let workItem = retryWorkItem
+            stateLock.unlock()
+            
+            workItem?.cancel()
+            dataTask?.cancel()
+            stopRetrying()
+        }
+        
+        // Makes an attempt, waiting for Retry-After and trying again on a 503
+        func attempt() {
+            stateLock.lock()
+            if retryingCancelled {
+                stateLock.unlock()
+                stopRetrying()
+                return
+            }
+            let dataTask: URLSessionDataTask = urlSession.dataTask(with: attemptURL) { _, response, error in
+                guard
+                    error == nil,
+                    let response: HTTPURLResponse = response as? HTTPURLResponse
+                else {
+                    // Cancelled or failed
+                    stopRetrying()
+                    return
+                }
+                
+                if response.statusCode == 200 {
+                    // Racer 1 won, cancel racer 2
+                    stateLock.lock()
+                    let plain = plainDataTask
+                    stateLock.unlock()
+                    plain?.cancel()
+                    stopRetrying()
+                    return
+                }
+                
+                guard
+                    response.statusCode == 503,
+                    let retryAfter: String = response.value(forHTTPHeaderField: "Retry-After"),
+                    let retryAfterSecs: Int = Int(retryAfter)
+                else {
+                    stopRetrying()
+                    return
+                }
+                
+                // Wait for the retry delay, then try again, unless cancelled
+                let workItem: DispatchWorkItem = DispatchWorkItem {
+                    attempt()
+                }
+                stateLock.lock()
+                if retryingCancelled {
+                    stateLock.unlock()
+                    stopRetrying()
+                    return
+                }
+                attemptDataTask = nil
+                retryWorkItem = workItem
+                stateLock.unlock()
+                DispatchQueue.global().asyncAfter(
+                    deadline: .now() + .seconds(retryAfterSecs), execute: workItem
+                )
+            }
+            attemptDataTask = dataTask
+            retryWorkItem = nil
+            stateLock.unlock()
+            dataTask.resume()
+        }
+        
+        stateLock.lock()
+        plainDataTask = urlSession.dataTask(with: plainURL) { _, response, error in
+            if
+                error == nil,
+                let response: HTTPURLResponse = response as? HTTPURLResponse,
+                response.statusCode == 200
+            {
+                // Racer 2 won ("winner" is not the result), cancel racer 1
+                cancelRetrying()
+            }
+            allRacersGroup.leave()
+        }
+        let plain = plainDataTask
+        stateLock.unlock()
+        
+        // Executing racers, adding them to the DispatchGroup
+        allRacersGroup.enter()
+        attempt()
+        allRacersGroup.enter()
+        plain?.resume()
+        
+        // Once both racers, including racer 1's cleanup, have stopped, make the "after" request
+        allRacersGroup.notify(queue: .global()) {
+            urlSession.dataTask(with: afterURL) { data, _, error in
+                guard
+                    error == nil,
+                    let data: Data = data,
+                    let text: String = String(data: data, encoding: .utf8)
+                else {
+                    scenarioHandler(nil)
+                    return
+                }
+                scenarioHandler(text)
+            }.resume()
+        }
+    }
+    
+    func scenario13(scenarioHandler: @escaping @Sendable (String?) -> Void) {
+        let url: URL = baseURL.appendingPathComponent("13")
+        let urlSession: URLSession = URLSession(
+            configuration: {
+                let configuration: URLSessionConfiguration = .ephemeral
+                configuration.httpMaximumConnectionsPerHost = 10 // Default is 6
+                return configuration
+            }()
+        )
+        let id: String = UUID().uuidString
+        let allRequestsGroup: DispatchGroup = DispatchGroup()
+        let permits: DispatchSemaphore = DispatchSemaphore(value: 10)
+        
+        guard
+            let urlComps: URLComponents = URLComponents(
+                url: url, resolvingAgainstBaseURL: false
+            )
+        else {
+            scenarioHandler(nil)
+            return
+        }
+        
+        // Build URLs
+        var requestURLComps = urlComps
+        requestURLComps.queryItems = [URLQueryItem(name: id, value: nil)]
+        var resultURLComps = urlComps
+        resultURLComps.queryItems = [URLQueryItem(name: "result", value: id)]
+        
+        guard
+            let requestURL: URL = requestURLComps.url,
+            let resultURL: URL = resultURLComps.url
+        else {
+            scenarioHandler(nil)
+            return
+        }
+        
+        // Start the 200 requests, waiting for a permit before each,
+        // and returning the permit when its request completes
+        DispatchQueue.global().async {
+            for _ in 1...200 {
+                permits.wait()
+                allRequestsGroup.enter()
+                urlSession.dataTask(with: requestURL) { _, _, _ in
+                    permits.signal()
+                    allRequestsGroup.leave()
+                }.resume()
+            }
+            
+            // Once all requests have completed, make the "result" request
+            allRequestsGroup.notify(queue: .global()) {
+                urlSession.dataTask(with: resultURL) { data, _, error in
+                    guard
+                        error == nil,
+                        let data: Data = data,
+                        let text: String = String(data: data, encoding: .utf8)
+                    else {
+                        scenarioHandler(nil)
+                        return
+                    }
+                    scenarioHandler(text)
+                }.resume()
+            }
+        }
+    }
+    
+    func scenario14(scenarioHandler: @escaping @Sendable (String?) -> Void) {
+        let url: URL = baseURL.appendingPathComponent("14")
+        let urlSession: URLSession = URLSession(
+            configuration: {
+                let configuration: URLSessionConfiguration = .ephemeral
+                configuration.httpMaximumConnectionsPerHost = 10 // Default is 6
+                return configuration
+            }()
+        )
+        let id: String = UUID().uuidString
+        let allItemsGroup: DispatchGroup = DispatchGroup()
+        // Serial queue guarding the window state
+        let windowQueue: DispatchQueue = DispatchQueue(label: "scenario14.window")
+        var pendingItems: [Int] = Array(0..<100)
+        var openRequests: Int = 0
+        
+        guard
+            let urlComps: URLComponents = URLComponents(
+                url: url, resolvingAgainstBaseURL: false
+            )
+        else {
+            scenarioHandler(nil)
+            return
+        }
+        
+        // Build "result" URL
+        var resultURLComps = urlComps
+        resultURLComps.queryItems = [URLQueryItem(name: "result", value: id)]
+        
+        guard
+            let resultURL: URL = resultURLComps.url
+        else {
+            scenarioHandler(nil)
+            return
+        }
+        
+        // Requests an item with a 1 second timeout. The timeout cancels the request, which closes
+        // its connection, and the item only leaves the window once its request has completed
+        // Must be called on windowQueue
+        func request(item: Int) {
+            var itemURLComps = urlComps
+            itemURLComps.queryItems = [URLQueryItem(name: id, value: "\(item)")]
+            guard
+                let itemURL: URL = itemURLComps.url
+            else {
+                allItemsGroup.leave()
+                return
+            }
+            
+            openRequests += 1
+            var timeoutWorkItem: DispatchWorkItem? = nil
+            let dataTask: URLSessionDataTask = urlSession.dataTask(with: itemURL) { _, response, error in
+                timeoutWorkItem?.cancel()
+                let succeeded: Bool = error == nil && (response as? HTTPURLResponse)?.statusCode == 200
+                windowQueue.async {
+                    openRequests -= 1
+                    if succeeded {
+                        allItemsGroup.leave()
+                    } else {
+                        // Timed out (cancelled) or failed, request the item again
+                        pendingItems.append(item)
+                    }
+                    startRequests()
+                }
+            }
+            let workItem: DispatchWorkItem = DispatchWorkItem {
+                dataTask.cancel()
+            }
+            timeoutWorkItem = workItem
+            dataTask.resume()
+            DispatchQueue.global().asyncAfter(deadline: .now() + 1.0, execute: workItem)
+        }
+        
+        // Fills the window up to 10 open requests
+        // Must be called on windowQueue
+        func startRequests() {
+            while openRequests < 10 && !pendingItems.isEmpty {
+                request(item: pendingItems.removeFirst())
+            }
+        }
+        
+        // Executing requests, adding each item to the DispatchGroup
+        for _ in pendingItems {
+            allItemsGroup.enter()
+        }
+        windowQueue.async {
+            startRequests()
+        }
+        
+        // Once every item has a 200 response, make the "result" request
+        allItemsGroup.notify(queue: .global()) {
+            urlSession.dataTask(with: resultURL) { data, _, error in
+                guard
+                    error == nil,
+                    let data: Data = data,
+                    let text: String = String(data: data, encoding: .utf8)
+                else {
+                    scenarioHandler(nil)
+                    return
+                }
+                scenarioHandler(text)
+            }.resume()
+        }
+    }
+    
+    func scenario15(scenarioHandler: @escaping @Sendable (String?) -> Void) {
+        let url: URL = baseURL.appendingPathComponent("15")
+        let urlSession: URLSession = URLSession(configuration: .ephemeral)
+        let id: String = UUID().uuidString
+        let allRequestsGroup: DispatchGroup = DispatchGroup()
+        
+        guard
+            let urlComps: URLComponents = URLComponents(
+                url: url, resolvingAgainstBaseURL: false
+            )
+        else {
+            scenarioHandler(nil)
+            return
+        }
+        
+        // Build URLs
+        var requestURLComps = urlComps
+        requestURLComps.queryItems = [URLQueryItem(name: id, value: nil)]
+        var resultURLComps = urlComps
+        resultURLComps.queryItems = [URLQueryItem(name: "result", value: id)]
+        
+        guard
+            let requestURL: URL = requestURLComps.url,
+            let resultURL: URL = resultURLComps.url
+        else {
+            scenarioHandler(nil)
+            return
+        }
+        
+        // Set up HTTP requests without executing, the first failure cancels all of them
+        var dataTasks: [URLSessionDataTask] = []
+        let dataTasksLock: NSLock = NSLock()
+        dataTasksLock.lock()
+        dataTasks = (1...5)
+            .map { _ in
+                urlSession.dataTask(with: requestURL) { _, response, error in
+                    let succeeded: Bool = error == nil && (response as? HTTPURLResponse)?.statusCode == 200
+                    if !succeeded {
+                        dataTasksLock.lock()
+                        let tasks = dataTasks
+                        dataTasksLock.unlock()
+                        for dataTask in tasks {
+                            dataTask.cancel()
+                        }
+                    }
+                    allRequestsGroup.leave()
+                }
+            }
+        let tasks = dataTasks
+        dataTasksLock.unlock()
+        
+        // Executing requests, adding them to the DispatchGroup
+        for dataTask in tasks {
+            allRequestsGroup.enter()
+            dataTask.resume()
+        }
+        
+        // Once all requests have stopped, make the "result" request
+        allRequestsGroup.notify(queue: .global()) {
+            urlSession.dataTask(with: resultURL) { data, _, error in
+                guard
+                    error == nil,
+                    let data: Data = data,
+                    let text: String = String(data: data, encoding: .utf8)
+                else {
+                    scenarioHandler(nil)
+                    return
+                }
+                scenarioHandler(text)
+            }.resume()
+        }
+    }
+    
     // Runs scenarios one by one, blocking until they are all complete
     public func scenarios(scenariosHandler: @escaping @Sendable ([String?]) -> Void) {
         let scenarios = [
@@ -715,6 +1143,10 @@ public struct EasyRacer {
             (9, scenario9),
             (10, scenario10),
             (11, scenario11),
+            (12, scenario12),
+            (13, scenario13),
+            (14, scenario14),
+            (15, scenario15),
         ]
         let completions: DispatchSemaphore = DispatchSemaphore(value: 0)
         func sortResultsAndNotify(results: [(Int, String?)]) {
@@ -732,7 +1164,57 @@ public struct EasyRacer {
         completions.wait()
     }
     
+    // Runs one scenario, blocking until it is complete
+    public func scenario(_ number: Int, scenarioHandler: @escaping @Sendable (String?) -> Void) -> Bool {
+        let scenarios = [
+            scenario1, scenario2, scenario3, scenario4, scenario5, scenario6,
+            scenario7, scenario8, scenario9, scenario10, scenario11, scenario12,
+            scenario13, scenario14, scenario15,
+        ]
+        guard scenarios.indices.contains(number - 1) else { return false }
+        
+        let completion: DispatchSemaphore = DispatchSemaphore(value: 0)
+        let scenario = scenarios[number - 1]
+        scenario { result in
+            scenarioHandler(result)
+            completion.signal()
+        }
+        completion.wait()
+        return true
+    }
+    
     public static func main() {
+        let args = CommandLine.arguments.dropFirst()
+        
+        // With arguments <scenario number> <base url>, runs one scenario and prints its result
+        if !args.isEmpty {
+            guard
+                args.count == 2,
+                let number = Int(args[args.startIndex]),
+                let baseURL = URL(string: args[args.startIndex + 1])
+            else {
+                FileHandle.standardError.write("Usage: easyracer [<scenario 1-15> <base url>]\n".data(using: .utf8)!)
+                exit(2)
+            }
+            
+            var output: String? = nil
+            let validScenario = EasyRacer(baseURL: baseURL).scenario(number) { result in
+                output = result
+            }
+            guard validScenario else {
+                FileHandle.standardError.write("Unknown scenario: \(number)\n".data(using: .utf8)!)
+                exit(2)
+            }
+            guard let result = output else {
+                FileHandle.standardError.write("Scenario \(number) failed\n".data(using: .utf8)!)
+                exit(1)
+            }
+            print(result)
+            fflush(stdout)
+            // Exit even if leftover tasks or sockets remain
+            exit(0)
+        }
+        
         guard
             let baseURL = URL(string: "http://localhost:8080")
         else { return }

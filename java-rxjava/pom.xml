@@ -21,21 +21,14 @@
     <error-prone.version>2.49.0</error-prone.version>
     <nullaway.version>0.13.4</nullaway.version>
 
-    <testcontainers-bom.version>2.0.5</testcontainers-bom.version>
-    <junit-bom.version>6.0.3</junit-bom.version>
-    <assertj-bom.version>3.27.7</assertj-bom.version>
     <slf4j-bom.version>2.1.0-alpha1</slf4j-bom.version>
-    <logback.version>1.5.20</logback.version>
 
     <maven-enforcer-plugin.version>3.6.2</maven-enforcer-plugin.version>
     <extra-enforcer-rules.version>1.10.0</extra-enforcer-rules.version>
     <maven-compiler-plugin.version>3.15.0</maven-compiler-plugin.version>
-    <maven-surefire-plugin.version>3.5.5</maven-surefire-plugin.version>
-    <!-- Override on CLI, e.g. -Dsurefire.fork.timeout.seconds=10 for quick fail on hangs -->
-    <surefire.fork.timeout.seconds>900</surefire.fork.timeout.seconds>
+    <maven-dependency-plugin.version>3.8.1</maven-dependency-plugin.version>
+    <maven-jar-plugin.version>3.4.2</maven-jar-plugin.version>
     <versions-maven-plugin.version>2.21.0</versions-maven-plugin.version>
-    <!-- Passed to Surefire fork: http (HttpRequest timeout per racer) | rx (untimed request + Rx .timeout(), default for scenario 3) -->
-    <easyracer.raceTimeoutLayer>rx</easyracer.raceTimeoutLayer>
   </properties>
 
   <dependencyManagement>
@@ -44,27 +37,6 @@
         <groupId>io.reactivex.rxjava4</groupId>
         <artifactId>rxjava</artifactId>
         <version>${rxjava4.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>org.testcontainers</groupId>
-        <artifactId>testcontainers-bom</artifactId>
-        <version>${testcontainers-bom.version}</version>
-        <type>pom</type>
-        <scope>import</scope>
-      </dependency>
-      <dependency>
-        <groupId>org.junit</groupId>
-        <artifactId>junit-bom</artifactId>
-        <version>${junit-bom.version}</version>
-        <type>pom</type>
-        <scope>import</scope>
-      </dependency>
-      <dependency>
-        <groupId>org.assertj</groupId>
-        <artifactId>assertj-bom</artifactId>
-        <version>${assertj-bom.version}</version>
-        <type>pom</type>
-        <scope>import</scope>
       </dependency>
       <dependency>
         <groupId>org.slf4j</groupId>
@@ -91,40 +63,16 @@
       <groupId>io.reactivex.rxjava4</groupId>
       <artifactId>rxjava</artifactId>
     </dependency>
+    <!-- logs to stderr, so stdout only has the scenario results -->
     <dependency>
-      <groupId>org.testcontainers</groupId>
-      <artifactId>testcontainers</artifactId>
-      <scope>test</scope>
-    </dependency>
-    <dependency>
-      <groupId>org.testcontainers</groupId>
-      <artifactId>testcontainers-junit-jupiter</artifactId>
-      <scope>test</scope>
-    </dependency>
-    <dependency>
-      <groupId>ch.qos.logback</groupId>
-      <artifactId>logback-classic</artifactId>
-      <version>${logback.version}</version>
-      <scope>test</scope>
-    </dependency>
-    <dependency>
-      <groupId>org.junit.jupiter</groupId>
-      <artifactId>junit-jupiter-api</artifactId>
-      <scope>test</scope>
-    </dependency>
-    <dependency>
-      <groupId>org.junit.jupiter</groupId>
-      <artifactId>junit-jupiter-params</artifactId>
-      <scope>test</scope>
-    </dependency>
-    <dependency>
-      <groupId>org.assertj</groupId>
-      <artifactId>assertj-core</artifactId>
-      <scope>test</scope>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-simple</artifactId>
+      <scope>runtime</scope>
     </dependency>
   </dependencies>
 
   <build>
+    <finalName>${project.artifactId}</finalName>
     <pluginManagement>
       <plugins>
         <plugin>
@@ -162,7 +110,6 @@
                 -Xep:DefaultCharset:ERROR
                 -Xep:NullablePrimitive:ERROR
                 -Xep:NullOptional:ERROR
-                -XepExcludedPaths:.*/src/test/java/.*
                 -XepOpt:NullAway:AnnotatedPackages=info.jab.easyracer
                 -XepOpt:NullAway:AcknowledgeRestrictiveAnnotations=true
                 -Xep:NullAway:ERROR
@@ -184,15 +131,13 @@
         </plugin>
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>
-          <artifactId>maven-surefire-plugin</artifactId>
-          <version>${maven-surefire-plugin.version}</version>
-          <configuration>
-            <!-- Fail the fork if tests hang (e.g. Docker/network); prevents indefinite CI runs -->
-            <forkedProcessTimeoutInSeconds>${surefire.fork.timeout.seconds}</forkedProcessTimeoutInSeconds>
-            <systemPropertyVariables>
-              <easyracer.raceTimeoutLayer>${easyracer.raceTimeoutLayer}</easyracer.raceTimeoutLayer>
-            </systemPropertyVariables>
-          </configuration>
+          <artifactId>maven-dependency-plugin</artifactId>
+          <version>${maven-dependency-plugin.version}</version>
+        </plugin>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-jar-plugin</artifactId>
+          <version>${maven-jar-plugin.version}</version>
         </plugin>
         <plugin>
           <groupId>org.codehaus.mojo</groupId>
@@ -237,9 +182,36 @@
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-compiler-plugin</artifactId>
       </plugin>
+      <!-- package: target/java-rxjava.jar, runnable with java -jar, with its dependencies in target/lib -->
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
-        <artifactId>maven-surefire-plugin</artifactId>
+        <artifactId>maven-dependency-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>copy-dependencies</id>
+            <phase>package</phase>
+            <goals>
+              <goal>copy-dependencies</goal>
+            </goals>
+            <configuration>
+              <includeScope>runtime</includeScope>
+              <outputDirectory>${project.build.directory}/lib</outputDirectory>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-jar-plugin</artifactId>
+        <configuration>
+          <archive>
+            <manifest>
+              <mainClass>info.jab.easyracer.Main</mainClass>
+              <addClasspath>true</addClasspath>
+              <classpathPrefix>lib/</classpathPrefix>
+            </manifest>
+          </archive>
+        </configuration>
       </plugin>
       <plugin>
         <groupId>org.codehaus.mojo</groupId>

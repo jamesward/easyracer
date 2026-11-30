@@ -8,6 +8,8 @@ import static com.github.tonivade.diesel.Combine.bracket;
 import static com.github.tonivade.diesel.Combine.catchAll;
 import static com.github.tonivade.diesel.Combine.delayed;
 import static com.github.tonivade.diesel.Combine.pipe;
+import static com.github.tonivade.diesel.Combine.recover;
+import static com.github.tonivade.diesel.Concurrent.parAll;
 import static com.github.tonivade.diesel.Concurrent.parAny;
 import static com.github.tonivade.diesel.Concurrent.parSequence;
 import static com.github.tonivade.diesel.Concurrent.parZip;
@@ -24,6 +26,7 @@ import static java.util.stream.IntStream.rangeClosed;
 
 import com.github.tonivade.diesel.Delay;
 import com.github.tonivade.diesel.Program;
+import com.github.tonivade.diesel.Semaphore;
 import com.github.tonivade.diesel.Unit;
 import com.sun.management.OperatingSystemMXBean;
 
@@ -113,6 +116,113 @@ public class Scenarios {
     return parAny(
         call("/11"),
         parAny(call("/11"), call("/11")));
+  }
+
+  public Program<Http, String, String> scenario12() {
+    var id = UUID.randomUUID().toString();
+
+    // racer 1 waits the Retry-After delay and tries again; the wait is cancelable, so it stops when it loses
+    Function<String, Program<Http, String, String>> retrying = recursive((self, attemptId) -> pipe(
+        get(baseUrl.resolve("/12?attempt=" + attemptId), ofString()),
+        r -> {
+          var retryAfter = r.headers().firstValue("Retry-After");
+          if (r.statusCode() == 200) {
+            return success(r.body());
+          }
+          if (r.statusCode() == 503 && retryAfter.isPresent()) {
+            return delayed(Delay.ofSeconds(Long.parseLong(retryAfter.get())), self.apply(attemptId));
+          }
+          return failure("invalid response");
+        }));
+    // the finalizer runs when racer 1 stops for any reason, and can't be cancelled itself,
+    // so racer 1 hasn't stopped until the release response arrives
+    var racer1 = retrying.apply(id)
+        .ensuring(get(baseUrl.resolve("/12?release=" + id), ofString()));
+
+    Program<Http, String, String> racer2 = pipe(
+        get(baseUrl.resolve("/12?" + id), ofString()),
+        r -> {
+          if (r.statusCode() == 200) {
+            return success(r.body());
+          }
+          return failure("invalid response");
+        });
+
+    // parAny completes once the loser has stopped and run its finalizers
+    return pipe(
+        parAny(racer1, racer2),
+        _ -> get(baseUrl.resolve("/12?after=" + id), ofString()))
+        .map(HttpResponse::body);
+  }
+
+  public Program<Http, String, String> scenario13() {
+    var id = UUID.randomUUID().toString();
+
+    return pipe(
+        Semaphore.<Http, String>make(10),
+        permits -> {
+          // each request holds a permit while it's open, so at most 10 are open at a time
+          Program<Http, String, String> request = permits.withPermit(pipe(
+              get(baseUrl.resolve("/13?" + id), ofString()),
+              r -> {
+                if (r.statusCode() == 200) {
+                  return success(r.body());
+                }
+                return failure("invalid response");
+              }));
+          var requests = rangeClosed(1, 200).mapToObj(_ -> request).toList();
+          return parAll(requests);
+        },
+        _ -> get(baseUrl.resolve("/13?result=" + id), ofString()))
+        .map(HttpResponse::body);
+  }
+
+  public Program<Http, String, String> scenario14() {
+    var id = UUID.randomUUID().toString();
+
+    return pipe(
+        Semaphore.<Http, String>make(10),
+        permits -> {
+          var items = rangeClosed(0, 99).mapToObj(item -> {
+            Program<Http, String, String> request = pipe(
+                get(baseUrl.resolve("/14?" + id + "=" + item), ofString()),
+                r -> {
+                  if (r.statusCode() == 200) {
+                    return success(r.body());
+                  }
+                  return failure("invalid response");
+                });
+            // the timeout cancels the request, which closes its connection, before the permit is released
+            var attempt = permits.withPermit(
+                catchAll(request.timeout(Delay.ofSeconds(1)), _ -> failure("timeout")));
+            // request the item again until it gets a 200 response
+            return attempt.retryWhile("timeout"::equals);
+          }).toList();
+          return parAll(items);
+        },
+        _ -> get(baseUrl.resolve("/14?result=" + id), ofString()))
+        .map(HttpResponse::body);
+  }
+
+  public Program<Http, String, String> scenario15() {
+    var id = UUID.randomUUID().toString();
+
+    Program<Http, String, String> request = pipe(
+        get(baseUrl.resolve("/15?" + id), ofString()),
+        r -> {
+          if (r.statusCode() == 200) {
+            return success(r.body());
+          }
+          return failure("request failed");
+        });
+    var requests = rangeClosed(1, 5).mapToObj(_ -> request).toList();
+
+    // parAll is fail-fast: the failed request cancels the others, and it completes once they have stopped
+    Program<Http, String, Unit> all = recover(parAll(requests), _ -> success(Unit.unit()));
+    return pipe(
+        all,
+        _ -> get(baseUrl.resolve("/15?result=" + id), ofString()))
+        .map(HttpResponse::body);
   }
 
   private Function<String, Program<Http, String, String>> recursiveTask() {

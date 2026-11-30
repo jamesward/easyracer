@@ -2,3 +2,4 @@
 .apt_generated_tests/
 .gradle/
 .factorypath
+build/

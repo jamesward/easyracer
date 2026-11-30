@@ -14,6 +14,7 @@ import soundness.threading.virtual
 import java.lang.management.ManagementFactory
 import java.lang.System as JavaSystem
 import java.security.MessageDigest
+import java.util.concurrent as juc
 import scala.annotation.tailrec
 
 def scenario1(scenarioUrl: Text => HttpUrl): Text raises ConnectError raises HttpError raises AsyncError =
@@ -145,29 +146,165 @@ def scenario11(scenarioUrl: Text => HttpUrl): Text raises ConnectError raises Ht
       async(req),
     ).raceAndCancelLosers()
 
-val scenarios: Seq[(Text => HttpUrl) => Text raises ConnectError raises HttpError raises AsyncError] = Seq(
-  scenario1,
-  scenario2,
-  scenario3,
-  scenario4,
-  scenario5,
-  scenario6,
-  scenario7,
-  scenario8,
-  scenario9,
-  scenario10,
-  scenario11,
-)
-@main def runAllScenarios(): Unit = application(Nil):
-  def scenarioUrl(scenario: Text): HttpUrl = url"http://localhost:8080/$scenario"
+def scenario12(scenarioUrl: Text => HttpUrl): Text raises ConnectError raises HttpError raises AsyncError =
+  val id = random[Int]()
+  val url = scenarioUrl(t"12")
 
-  scenarios
-    .map: scenario =>
-      recover:
-        case ConnectError(reason) => t"wrong: connect error $reason"
-        case HttpError(status, _) => t"wrong: HTTP error ${status.code}"
-        case AsyncError(reason)   => t"wrong: async error $reason"
-      .within(scenario(scenarioUrl))
-    .foreach:
-      Out.println(_)
-  Exit.Ok
+  // each 503 response says how long to wait before retrying
+  @tailrec def attempt()(using Monitor): Text =
+    val response = url.withQuery(t"attempt=$id").fetch()
+    if response.status == Http.ServiceUnavailable then
+      snooze(response.headers.retryAfter.head.s.toDouble*Second)
+      // snooze returns early, rather than throwing, when this task is cancelled
+      if Thread.interrupted() then abort(AsyncError(Cancelled))
+      attempt()
+    else response.receive[Text]
+
+  // when the retrying racer stops for any reason, its cleanup makes a release request
+  def retrying(using Monitor): Text =
+    try attempt()
+    finally
+      // a cancelled task can't make requests while it's still marked as interrupted
+      Thread.interrupted()
+      url.withQuery(t"release=$id").fetch().receive[Text]
+
+  def plain = url.withQuery(t"$id").fetch().receive[Text]
+
+  supervise:
+    val racers = Seq(async(retrying), async(plain))
+    val finished: juc.LinkedBlockingQueue[Task[Text]] = juc.LinkedBlockingQueue()
+    racers.each: racer =>
+      async:
+        racer.attend()
+        finished.put(racer)
+
+    // the first racer to finish wins; cancelling the loser waits until it, including its cleanup, has stopped
+    try finished.take().nn.await()
+    finally racers.each(_.cancel())
+
+  url.withQuery(t"after=$id").fetch().receive[Text]
+
+def scenario13(scenarioUrl: Text => HttpUrl): Text raises ConnectError raises HttpError raises AsyncError =
+  val id = random[Int]()
+  val url = scenarioUrl(t"13")
+  val permits = juc.Semaphore(10)
+
+  supervise:
+    val requests = Seq.fill(200):
+      // wait until fewer than 10 requests are open
+      permits.acquire()
+      async:
+        try url.withQuery(t"$id").fetch().receive[Text]
+        finally permits.release()
+
+    requests.each(_.await())
+
+  url.withQuery(t"result=$id").fetch().receive[Text]
+
+def scenario14(scenarioUrl: Text => HttpUrl): Text raises ConnectError raises HttpError raises AsyncError =
+  val id = random[Int]()
+  val url = scenarioUrl(t"14")
+  val permits = juc.Semaphore(10)
+
+  // requests the item again until a request gets a response within 1 second
+  @tailrec def fetchItem(item: Int)(using Monitor): Text =
+    permits.acquire()
+    val response: Optional[Text] =
+      try
+        val finished = juc.CountDownLatch(1)
+        val request = async:
+          try url.withQuery(t"$id=$item").fetch().receive[Text]
+          finally finished.countDown()
+
+        // cancelling the request closes its connection, and waits until it has stopped
+        if !finished.await(1, juc.TimeUnit.SECONDS) then request.cancel()
+
+        recover:
+          case AsyncError(_) => Unset
+        .within(request.await())
+      finally permits.release()
+
+    response.or(fetchItem(item))
+
+  supervise:
+    val items = (0 until 100).map(item => async(fetchItem(item)))
+    items.each(_.await())
+
+  url.withQuery(t"result=$id").fetch().receive[Text]
+
+def scenario15(scenarioUrl: Text => HttpUrl): Text raises ConnectError raises HttpError raises AsyncError =
+  val id = random[Int]()
+  val url = scenarioUrl(t"15")
+  // the explicit type makes a request raise its errors where it's called
+  def req: Text raises ConnectError raises HttpError = url.withQuery(t"$id").fetch().receive[Text]
+
+  // all the requests must succeed: the first one to fail cancels the others, and waits until they have stopped
+  def all(using Monitor): Seq[Text] raises ConnectError raises HttpError =
+    val requests = Seq.fill(5)(async(req))
+    val finished: juc.LinkedBlockingQueue[Task[Text]] = juc.LinkedBlockingQueue()
+    requests.each: request =>
+      async:
+        request.attend()
+        finished.put(request)
+
+    try requests.map(_ => finished.take().nn.await())
+    finally requests.each(_.cancel())
+
+  supervise:
+    recover:
+      case HttpError(_, _) => Nil
+    .within(all)
+
+  url.withQuery(t"result=$id").fetch().receive[Text]
+
+val scenarios: Seq[(Text => HttpUrl) => Text raises ConnectError raises HttpError raises AsyncError] =
+  Seq(
+    scenario1,
+    scenario2,
+    scenario3,
+    scenario4,
+    scenario5,
+    scenario6,
+    scenario7,
+    scenario8,
+    scenario9,
+    scenario10,
+    scenario11,
+    scenario12,
+    scenario13,
+    scenario14,
+    scenario15,
+  )
+
+def runScenario(scenario: (Text => HttpUrl) => Text raises ConnectError raises HttpError raises AsyncError)
+  ( scenarioUrl: Text => HttpUrl )
+: Text =
+  recover:
+    case ConnectError(reason) => t"wrong: connect error $reason"
+    case HttpError(status, _) => t"wrong: HTTP error ${status.code}"
+    case AsyncError(reason)   => t"wrong: async error $reason"
+  .within(scenario(scenarioUrl))
+
+// With no arguments, runs all scenarios against http://localhost:8080
+// With a scenario number and a base URL, runs that scenario and prints its result
+@main def easyRacerClient(args: String*): Unit = application(args.map(_.tt)):
+  arguments.map(_()) match
+    case Nil =>
+      def scenarioUrl(scenario: Text): HttpUrl = url"http://localhost:8080/$scenario"
+      scenarios.each: scenario =>
+        Out.println(runScenario(scenario)(scenarioUrl))
+      Exit.Ok
+
+    case List(number, baseUrl) =>
+      def scenarioUrl(scenario: Text): HttpUrl = unsafely(t"${baseUrl.s.stripSuffix("/")}/$scenario".decode[HttpUrl])
+      number.s.toIntOption.filter(n => n >= 1 && n <= scenarios.size) match
+        case Some(n) =>
+          Out.println(runScenario(scenarios(n - 1))(scenarioUrl))
+          Exit.Ok
+        case None =>
+          Err.println(t"Unknown scenario: $number")
+          Exit(2)
+
+    case _ =>
+      Err.println(t"usage: scala-soundness [<scenario 1-15> <base url>]")
+      Exit(2)

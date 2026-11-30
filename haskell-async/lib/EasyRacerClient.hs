@@ -12,14 +12,19 @@ module EasyRacerClient
     scenario9,
     scenario10,
     scenario11,
+    scenario12,
+    scenario13,
+    scenario14,
+    scenario15,
     allScenarios,
   )
 where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
+import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
 import Control.Concurrent.Async
 import Control.Concurrent.MVar
-import Control.Exception (Exception, SomeException, bracket, catch, evaluate, throwIO)
+import Control.Exception (Exception, IOException, SomeException, bracket, bracket_, catch, evaluate, finally, throwIO, try)
 import Control.Monad (when)
 import Crypto.Hash.SHA512 qualified as SHA512
 import Data.ByteString qualified as SBS
@@ -30,19 +35,27 @@ import Data.Int (Int16)
 import Data.Maybe (fromJust)
 import Data.Traversable (for)
 import Network.HTTP
-  ( RequestMethod (GET),
+  ( HeaderName (HdrRetryAfter),
+    RequestMethod (GET),
     Response,
+    findHeader,
     getResponseBody,
     getResponseCode,
     mkRequest,
     simpleHTTP,
   )
+import Network.HTTP.Base (NormalizeRequestOptions (normDoClose), defaultNormalizeRequestOptions, normalizeRequest)
 import Network.HTTP.Stream (Result)
-import Network.URI (parseURI)
+import Network.HTTP.Stream qualified as Stream
+import Network.Socket (AddrInfo (addrAddress, addrSocketType), SocketType (Stream), connect, defaultHints, getAddrInfo, openSocket)
+import Network.Socket qualified as Socket
+import Network.StreamSocket ()
+import Network.URI (URIAuth (uriPort, uriRegName), parseURI, uriAuthority)
 import System.CPUTime (getCPUTime)
-import System.Random (mkStdGen, uniform, uniformByteString)
+import System.Random (mkStdGen, randomRIO, uniform, uniformByteString)
 import System.Random.Stateful (StdGen)
 import System.Timeout (timeout)
+import Text.Read (readMaybe)
 
 data RequestException = RequestException
   deriving (Show)
@@ -162,10 +175,120 @@ scenario10 url = do
 scenario11 :: String -> IO ByteString
 scenario11 url = do
   let req = getRequestLBS url
-  res <- raceSuccess (Right <$> req) (raceSuccessFail req req)
-  case res of
-    Left _ -> error "Failure"
-    Right resp -> pure resp
+  -- the inner race throws when both of its requests fail, so that it loses the outer race
+  raceSuccess req (raceSuccessFail req req >>= either throwIO pure)
+
+-- This scenario validates that a racer is cancelled while it waits to retry, and that the code after
+-- a race doesn't run until the loser has stopped and finished its cleanup.
+-- Race a request that is retried after a delay with a plain request.
+scenario12 :: String -> IO ByteString
+scenario12 url = do
+  reqId <- show <$> randomRIO (0 :: Int, maxBound)
+  let get :: String -> IO (Result (Response ByteString))
+      get u = simpleHTTP $ mkRequest GET (fromJust (parseURI u))
+
+      retrying = do
+        resp <- get (concat [url, "?attempt=", reqId])
+        code <- getResponseCode resp
+        case (code, either (const Nothing) (findHeader HdrRetryAfter) resp >>= readMaybe) of
+          ((2, 0, 0), _) -> getResponseBody resp
+          -- threadDelay is interrupted when this racer loses
+          ((5, 0, 3), Just secs) -> threadDelay (secs * 1_000_000) >> retrying
+          _ -> ioError (userError "invalid response")
+
+      -- `finally` runs the release with async exceptions masked, so it still makes its request after
+      -- the racer is cancelled; the racer hasn't stopped until the release response arrives
+      release = get (concat [url, "?release=", reqId]) >>= getResponseBody
+
+      plain = do
+        resp <- get (concat [url, "?", reqId])
+        code <- getResponseCode resp
+        if code == (2, 0, 0) then getResponseBody resp else ioError (userError "invalid response")
+
+  -- `race` cancels the loser and waits for it, including its cleanup, before it returns
+  _ <- race (retrying `finally` release) plain
+  get (concat [url, "?after=", reqId]) >>= getResponseBody
+
+-- This scenario validates bounded concurrency: 200 requests, with at most 10 open at a time.
+scenario13 :: String -> IO ByteString
+scenario13 url = do
+  reqId <- show <$> randomRIO (0 :: Int, maxBound)
+  let get :: String -> IO (Result (Response ByteString))
+      get u = simpleHTTP $ mkRequest GET (fromJust (parseURI u))
+  permits <- newQSem 10
+  -- each request waits for a permit, and gives it back when it completes, so the next one opens
+  replicateConcurrently_ 200 $
+    bracket_ (waitQSem permits) (signalQSem permits) $ do
+      resp <- get (concat [url, "?", reqId])
+      code <- getResponseCode resp
+      when (code /= (2, 0, 0)) $ ioError (userError "invalid response")
+  get (concat [url, "?result=", reqId]) >>= getResponseBody
+
+-- This scenario validates bounded concurrency with timeouts: one request for each item from 0 to 99,
+-- with at most 10 open at a time, where a request that times out is cancelled and made again.
+scenario14 :: String -> IO ByteString
+scenario14 url = do
+  reqId <- show <$> randomRIO (0 :: Int, maxBound)
+  let get :: String -> IO (Result (Response ByteString))
+      get u = simpleHTTP $ mkRequest GET (fromJust (parseURI u))
+
+      -- Network.HTTP's simpleHTTP doesn't close its connection when it's interrupted: with network 3,
+      -- the HandleStream's close fails on the socket it handed to a Handle, and leaves it open until
+      -- garbage collection. So the request runs on a socket owned by `bracket`, which closes it when the
+      -- request is interrupted by the timeout, before the exception propagates.
+      getClosing :: String -> IO (Result (Response String))
+      getClosing u = do
+        let uri = fromJust (parseURI u)
+            auth = fromJust (uriAuthority uri)
+        addr : _ <- getAddrInfo (Just defaultHints {addrSocketType = Stream}) (Just (uriRegName auth)) (Just (drop 1 (uriPort auth)))
+        bracket (openSocket addr) Socket.close $ \sock -> do
+          connect sock (addrAddress addr)
+          Stream.simpleHTTP_ sock $
+            normalizeRequest defaultNormalizeRequestOptions {normDoClose = True} (mkRequest GET uri)
+
+  permits <- newQSem 10
+  let item :: Int -> IO ()
+      item n = do
+        -- the permit is given back only once the request's connection is closed
+        res <- bracket_ (waitQSem permits) (signalQSem permits) $
+          timeout 1_000_000 $ do
+            resp <- getClosing (concat [url, "?", reqId, "=", show n])
+            code <- getResponseCode resp
+            when (code /= (2, 0, 0)) $ ioError (userError "invalid response")
+        -- timed out: request the item again
+        maybe (item n) pure res
+  mapConcurrently_ item [0 .. 99]
+  get (concat [url, "?result=", reqId]) >>= getResponseBody
+
+-- This scenario validates that when one of several tasks that must all succeed fails,
+-- the others are cancelled and the failure ends the group.
+scenario15 :: String -> IO ByteString
+scenario15 url = do
+  reqId <- show <$> randomRIO (0 :: Int, maxBound)
+  let get :: String -> IO (Result (Response ByteString))
+      get u = simpleHTTP $ mkRequest GET (fromJust (parseURI u))
+
+      -- Network.HTTP's simpleHTTP doesn't close its connection when it's interrupted: with network 3,
+      -- the HandleStream's close fails on the socket it handed to a Handle, and leaves it open until
+      -- garbage collection. So the request runs on a socket owned by `bracket`, which closes it when the
+      -- request is cancelled, before the cancellation completes.
+      getClosing :: String -> IO (Result (Response String))
+      getClosing u = do
+        let uri = fromJust (parseURI u)
+            auth = fromJust (uriAuthority uri)
+        addr : _ <- getAddrInfo (Just defaultHints {addrSocketType = Stream}) (Just (uriRegName auth)) (Just (drop 1 (uriPort auth)))
+        bracket (openSocket addr) Socket.close $ \sock -> do
+          connect sock (addrAddress addr)
+          Stream.simpleHTTP_ sock $
+            normalizeRequest defaultNormalizeRequestOptions {normDoClose = True} (mkRequest GET uri)
+
+  -- the first failure cancels the other requests, waits for them to stop, and is rethrown
+  _ <- try @IOException $
+    replicateConcurrently_ 5 $ do
+      resp <- getClosing (concat [url, "?", reqId])
+      code <- getResponseCode resp
+      when (code /= (2, 0, 0)) $ ioError (userError "request failed")
+  get (concat [url, "?result=", reqId]) >>= getResponseBody
 
 -- Race two actions and return the first one that finishes
 -- successfully, or fail if both fail.
@@ -227,5 +350,9 @@ allScenarios =
     scenario8,
     scenario9,
     scenario10,
-    scenario11
+    scenario11,
+    scenario12,
+    scenario13,
+    scenario14,
+    scenario15
   ]

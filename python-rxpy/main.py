@@ -2,6 +2,7 @@ import asyncio
 import datetime
 import hashlib
 import random
+import sys
 import uuid
 from collections import namedtuple
 from typing import Callable, Coroutine, Any
@@ -10,6 +11,7 @@ import aiohttp
 import psutil
 import reactivex as rx
 from reactivex import operators as ops
+from reactivex.subject import AsyncSubject
 
 
 # Add >> to reactivex.Observable
@@ -275,6 +277,145 @@ def scenario11(url: str) -> rx.Observable[str]:
     # return rx.merge(rx.merge(req(), req()), req()).pipe(ops.first())
 
 
+def scenario12(base_url: str) -> rx.Observable[str]:
+    req_id = uuid.uuid4()
+    Response = namedtuple("Response", ["status", "retry_after", "body_text"])
+
+    async def _attempt_req():
+        async with aiohttp.ClientSession() as session:
+            async with session.get(f"{base_url}?attempt={req_id}") as response:
+                return Response(response.status, response.headers.get("Retry-After"), await response.text())
+
+    async def _req(url: str):
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url) as response:
+                response.raise_for_status()
+                return await response.text()
+
+    # makes the request, and on a 503 waits the Retry-After delay (cancelled on disposal) and makes it again
+    def attempt() -> rx.Observable[str]:
+        def handle_response(response: Response):
+            if response.status == 200:
+                return rx.of(response.body_text)
+            elif response.status == 503 and response.retry_after is not None:
+                return rx.timer(datetime.timedelta(seconds=int(response.retry_after))) >> ops.flat_map(lambda _: attempt())
+                # Or:
+                # return rx.timer(datetime.timedelta(seconds=int(response.retry_after))).pipe(
+                #     ops.flat_map(lambda _: attempt())
+                # )
+            else:
+                return rx.throw(Exception("invalid response"))
+
+        return rx.defer(lambda _: rx.from_future(asyncio.ensure_future(_attempt_req()))) >> ops.flat_map(handle_response)
+
+    # when the retrying racer stops for any reason, including disposal, its cleanup makes the release request;
+    # the racer has stopped when the release response arrives
+    released: AsyncSubject[str] = AsyncSubject()
+
+    def release():
+        rx.from_future(asyncio.ensure_future(_req(f"{base_url}?release={req_id}"))).subscribe(released)
+
+    retrying_racer = attempt() >> ops.catch(rx.empty()) >> ops.finally_action(release)
+    plain_racer = rx.from_future(asyncio.ensure_future(_req(f"{base_url}?{req_id}"))) >> ops.catch(rx.empty())
+
+    def after_req(): return rx.from_future(asyncio.ensure_future(_req(f"{base_url}?after={req_id}")))
+
+    # the winner is discarded, and the after request waits for the loser's release response
+    return rx.merge(retrying_racer, plain_racer) >> ops.first() >> ops.flat_map(lambda _: released) \
+        >> ops.flat_map(lambda _: after_req())
+    # Or:
+    # return rx.merge(retrying_racer, plain_racer).pipe(
+    #     ops.first(),
+    #     ops.flat_map(lambda _: released),
+    #     ops.flat_map(lambda _: after_req())
+    # )
+
+
+def scenario13(base_url: str) -> rx.Observable[str]:
+    req_id = uuid.uuid4()
+
+    async def _req(url: str):
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url) as response:
+                response.raise_for_status()
+                return await response.text()
+
+    # deferred, so that each request starts only when merge subscribes to it
+    def req(): return rx.defer(lambda _: rx.from_future(asyncio.ensure_future(_req(f"{base_url}?{req_id}"))))
+
+    def result_req(): return rx.from_future(asyncio.ensure_future(_req(f"{base_url}?result={req_id}")))
+
+    # at most 10 requests are subscribed at once, and the next one starts when one completes
+    return rx.range(200) >> ops.map(lambda _: req()) >> ops.merge(max_concurrent=10) >> ops.to_list() \
+        >> ops.flat_map(lambda _: result_req())
+    # Or:
+    # return rx.range(200).pipe(
+    #     ops.map(lambda _: req()),
+    #     ops.merge(max_concurrent=10),
+    #     ops.to_list(),
+    #     ops.flat_map(lambda _: result_req())
+    # )
+
+
+def scenario14(base_url: str) -> rx.Observable[str]:
+    req_id = uuid.uuid4()
+
+    async def _req(url: str):
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url) as response:
+                response.raise_for_status()
+                return await response.text()
+
+    # the timeout disposes the request, which cancels its task and closes its connection,
+    # and retry resubscribes, which makes a new request for the item
+    def item_req(item: int):
+        return rx.defer(lambda _: rx.from_future(asyncio.ensure_future(_req(f"{base_url}?{req_id}={item}")))) \
+            >> ops.timeout(datetime.timedelta(seconds=1)) >> ops.retry()
+        # Or:
+        # return rx.defer(lambda _: rx.from_future(asyncio.ensure_future(_req(f"{base_url}?{req_id}={item}")))).pipe(
+        #     ops.timeout(datetime.timedelta(seconds=1)),
+        #     ops.retry()
+        # )
+
+    def result_req(): return rx.from_future(asyncio.ensure_future(_req(f"{base_url}?result={req_id}")))
+
+    # at most 10 items are in flight at once, and the next one starts when one has its 200 response
+    return rx.range(100) >> ops.map(item_req) >> ops.merge(max_concurrent=10) >> ops.to_list() \
+        >> ops.flat_map(lambda _: result_req())
+    # Or:
+    # return rx.range(100).pipe(
+    #     ops.map(item_req),
+    #     ops.merge(max_concurrent=10),
+    #     ops.to_list(),
+    #     ops.flat_map(lambda _: result_req())
+    # )
+
+
+def scenario15(base_url: str) -> rx.Observable[str]:
+    req_id = uuid.uuid4()
+
+    async def _req(url: str):
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url) as response:
+                response.raise_for_status()
+                return await response.text()
+
+    def req(): return rx.from_future(asyncio.ensure_future(_req(f"{base_url}?{req_id}")))
+
+    def result_req(): return rx.from_future(asyncio.ensure_future(_req(f"{base_url}?result={req_id}")))
+
+    # merge fails as soon as one request fails, and disposes the others, which cancels their tasks;
+    # the failure is expected, so it's replaced with an empty list of results
+    return rx.merge(*[req() for req in [req] * 5]) >> ops.to_list() >> ops.catch(rx.of([])) \
+        >> ops.flat_map(lambda _: result_req())
+    # Or:
+    # return rx.merge(*[req() for req in [req] * 5]).pipe(
+    #     ops.to_list(),
+    #     ops.catch(rx.of([])),
+    #     ops.flat_map(lambda _: result_req())
+    # )
+
+
 scenarios: list[Callable[[str], Coroutine[Any, Any, rx.Observable[str]]]] = [
     scenario1,
     scenario2,
@@ -287,6 +428,10 @@ scenarios: list[Callable[[str], Coroutine[Any, Any, rx.Observable[str]]]] = [
     scenario9,
     scenario10,
     scenario11,
+    scenario12,
+    scenario13,
+    scenario14,
+    scenario15,
 ]
 
 
@@ -300,5 +445,18 @@ async def main():
         await printer
 
 
+# With a scenario number and a base URL, runs that scenario and prints its result
+async def run_one(num: int, base_url: str):
+    result = await scenarios[num - 1](f"{base_url.rstrip('/')}/{num}")
+    print(result)
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    # With no arguments, runs all scenarios against http://localhost:8080
+    if len(sys.argv) == 1:
+        asyncio.run(main())
+    elif len(sys.argv) == 3 and sys.argv[1].isdigit() and 1 <= int(sys.argv[1]) <= len(scenarios):
+        asyncio.run(run_one(int(sys.argv[1]), sys.argv[2]))
+    else:
+        print(f"usage: {sys.argv[0]} [<scenario 1-{len(scenarios)}> <base url>]", file=sys.stderr)
+        sys.exit(2)

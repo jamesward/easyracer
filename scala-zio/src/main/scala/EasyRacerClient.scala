@@ -142,31 +142,49 @@ object EasyRacerClient extends ZIOAppDefault:
       winner.body.asString.run
 
   def scenario12(scenarioUrl: Int => String) =
-    val url = scenarioUrl(12)
+    def req(query: String) = Client.batched(Request.get(scenarioUrl(12) + s"?$query"))
 
-    // reads one event stream, then waits the retry delay and reconnects, until `right` is received
-    def events(id: String, lastEventId: Option[String], retry: Duration): ZIO[Client, Throwable, String] =
-      defer:
-        val req = Request.get(url + s"?events=$id")
-          .addHeader(Header.Accept(MediaType.text.`event-stream`))
-          .addHeaders(Headers(lastEventId.map(Header.Custom("Last-Event-ID", _))))
-        val (right, newLastEventId, newRetry) = ZIO.scoped:
-          Client.streaming(req).filterOrFail(_.status.isSuccess)(Error()).flatMap:
-            _.body.asServerSentEvents[String].runFold((false, lastEventId, retry)):
-              case ((right, lastId, lastRetry), event) =>
-                (right || event.data == "right", event.id.orElse(lastId), event.retry.getOrElse(lastRetry))
-        .run
-        if right then "right"
-        else events(id, newLastEventId, newRetry).delay(newRetry).run
+    // retries after each 503's Retry-After delay; the delay is interrupted when this racer loses
+    def attempt(id: String): ZIO[Client, Throwable, String] =
+      req(s"attempt=$id").flatMap: resp =>
+        resp.rawHeader("Retry-After").flatMap(_.toIntOption) match
+          case _ if resp.status.isSuccess => resp.body.asString
+          case Some(seconds) if resp.status == Status.ServiceUnavailable => attempt(id).delay(seconds.seconds)
+          case _ => ZIO.fail(Error("invalid response"))
 
     defer:
       val id = Random.nextUUID.run.toString
-      val plain = Client.batched(Request.get(url + s"?$id")).filterOrFail(_.status.isSuccess)(Error())
-      // when the event stream racer stops, it checks that it stopped promptly; the check's response is the scenario result
-      val checked = Promise.make[Nothing, String].run
-      val check = Client.batched(Request.get(url + s"?check=$id")).flatMap(_.body.asString).orDie.flatMap(checked.succeed)
-      events(id, None, 3.seconds).ensuring(check).race(plain).run
-      checked.await.run
+      val plain = req(id).filterOrFail(_.status.isSuccess)(Error())
+      // race waits for the interrupted loser, including its release finalizer, to stop
+      attempt(id).ensuring(req(s"release=$id").orDie).race(plain).run
+      req(s"after=$id").flatMap(_.body.asString).run
+
+
+  def scenario13(scenarioUrl: Int => String) =
+    defer:
+      val id = Random.nextUUID.run.toString
+      val req = Client.batched(Request.get(scenarioUrl(13) + s"?$id")).filterOrFail(_.status.isSuccess)(Error())
+      ZIO.foreachParDiscard(1 to 200)(_ => req).withParallelism(10).run
+      Client.batched(Request.get(scenarioUrl(13) + s"?result=$id")).flatMap(_.body.asString).run
+
+
+  def scenario14(scenarioUrl: Int => String) =
+    defer:
+      val id = Random.nextUUID.run.toString
+      val req = (item: Int) =>
+        Client.batched(Request.get(scenarioUrl(14) + s"?$id=$item")).filterOrFail(_.status.isSuccess)(Error())
+      // a timeout interrupts the request, closing its connection, and the item is requested again
+      ZIO.foreachParDiscard(0 until 100)(req(_).timeout(1.second).repeatUntil(_.isDefined)).withParallelism(10).run
+      Client.batched(Request.get(scenarioUrl(14) + s"?result=$id")).flatMap(_.body.asString).run
+
+
+  def scenario15(scenarioUrl: Int => String) =
+    defer:
+      val id = Random.nextUUID.run.toString
+      val req = Client.batched(Request.get(scenarioUrl(15) + s"?$id")).filterOrFail(_.status.isSuccess)(Error())
+      // the first failure interrupts the other requests and waits for them to stop
+      ZIO.collectAllParDiscard(List.fill(5)(req)).ignore.run
+      Client.batched(Request.get(scenarioUrl(15) + s"?result=$id")).flatMap(_.body.asString).run
 
   def scenarios(scenarioUrl: Int => String) = Seq(
     scenario1,
@@ -181,6 +199,9 @@ object EasyRacerClient extends ZIOAppDefault:
     scenario10,
     scenario11,
     scenario12,
+    scenario13,
+    scenario14,
+    scenario15,
   ).map(_.apply(scenarioUrl))
 
 //  def scenarios(scenarioUrl: Int => String) = Seq(scenario11).map(_.apply(scenarioUrl))
@@ -203,7 +224,7 @@ object EasyRacerClient extends ZIOAppDefault:
           def scenarioUrl(scenario: Int) = s"http://localhost:8080/$scenario"
           all(scenarioUrl).debug.filterOrDie(_.forall(_ == "right"))(Error("not all right"))
         case _ =>
-          ZIO.fail(Error("usage: scala-zio [<scenario 1-12> <base url>]"))
+          ZIO.fail(Error("usage: scala-zio [<scenario 1-15> <base url>]"))
 
     program.provideSome[ZIOAppArgs](
       ZLayer.succeed(clientConfig),

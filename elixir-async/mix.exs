@@ -6,23 +6,17 @@ defmodule EasyRacer.MixProject do
       app: :easy_racer,
       version: "0.1.0",
       elixir: "~> 1.15",
-      elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
+      escript: [main_module: EasyRacer.CLI],
       deps: deps()
     ]
   end
-
-  defp elixirc_paths(:test), do: ["lib", "test"]
-  defp elixirc_paths(_), do: ["lib"]
 
   def application do
     [extra_applications: [:logger, :crypto]]
   end
 
   defp deps do
-    [
-      {:ecto, "~> 3.14", only: :test},
-      {:testcontainers, "~> 2.3", only: :test}
-    ]
+    []
   end
 end

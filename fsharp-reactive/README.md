@@ -3,14 +3,22 @@ F# with Reactive Extensions
 
 F# implementation using the [Reactive Extensions for .NET](https://github.com/dotnet/reactive?tab=readme-ov-file).
 
-Run the tests (using a Testcontainers scenario server):
+Build:
 ```
-cd EasyRacer.Tests
-dotnet test
+dotnet publish EasyRacer -c Release -o out
 ```
 
-Run against a manually started scenario server:
+Run all scenarios against a manually started scenario server on `localhost:8080`:
 ```
-cd EasyRacer
-dotnet run
+dotnet out/EasyRacer.dll
+```
+
+Run one scenario:
+```
+dotnet out/EasyRacer.dll 4 http://localhost:8080
+```
+
+Verify all scenarios against a scenario server started with a random seed:
+```
+../.github/scripts/verify.sh dotnet out/EasyRacer.dll
 ```

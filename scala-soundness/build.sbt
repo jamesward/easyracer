@@ -1,3 +1,7 @@
+enablePlugins(JavaAppPackaging)
+
+name := "scala-soundness"
+
 scalaVersion := "3.10.1"
 
 val SoundnessVersion = "0.55.0"
@@ -7,9 +11,6 @@ libraryDependencies ++= Seq(
   "dev.soundness" % "parasite-core" % SoundnessVersion,
   "dev.soundness" % "quantitative-units" % SoundnessVersion,
   "dev.soundness" % "telekinesis-core" % SoundnessVersion,
-  "org.scalatest" %% "scalatest" % "3.2.20" % Test,
-  "org.slf4j" % "slf4j-simple" % "2.0.20" % Test,
-  "com.dimafeng" %% "testcontainers-scala-core" % "0.44.1" % Test
 )
 scalacOptions ++= Seq(
   "-experimental",
@@ -23,3 +24,6 @@ scalacOptions ++= Seq(
   "-Xmax-inlines",
   "100"
 )
+
+// a stable path for the launcher: universal/stage/bin/scala-soundness
+Universal / target := baseDirectory.value / "universal"

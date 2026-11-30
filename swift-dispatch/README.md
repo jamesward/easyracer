@@ -9,14 +9,24 @@ Swift's HTTP/concurrency model seems to rely on file descriptors under the hood,
 the file descriptors limit must be increased:
 ```
 ulimit -n 10000
-``` 
-
-Run the tests (manages scenario server in Docker):
-```
-swift test -c release
 ```
 
-Run against a manually started scenario server:
+Build:
 ```
-swift run -c release
+swift build -c release
+```
+
+Run all scenarios against a manually started scenario server on `localhost:8080`:
+```
+.build/release/easyracer
+```
+
+Run one scenario:
+```
+.build/release/easyracer 4 http://localhost:8080
+```
+
+Verify all scenarios against a scenario server started with a random seed:
+```
+../.github/scripts/verify.sh .build/release/easyracer
 ```

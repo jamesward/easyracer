@@ -1,3 +1,7 @@
+enablePlugins(JavaAppPackaging)
+
+name := "scala-pekko"
+
 scalaVersion := "3.10.1"
 
 val PekkoVersion = "2.0.0"
@@ -7,7 +11,7 @@ libraryDependencies ++= Seq(
   "org.apache.pekko" %% "pekko-stream" % PekkoVersion,
   "org.apache.pekko" %% "pekko-http" % PekkoHttpVersion,
   "org.asynchttpclient" % "async-http-client" % "3.0.14",
-  "org.scalatest" %% "scalatest" % "3.2.20" % Test,
-  "org.slf4j" % "slf4j-simple" % "2.0.20" % Test,
-  "com.dimafeng" %% "testcontainers-scala-core" % "0.44.1" % Test
 )
+
+// a stable path for the launcher: universal/stage/bin/scala-pekko
+Universal / target := baseDirectory.value / "universal"

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -389,114 +388,284 @@ func scenario11(scenarioURL func(int) string) string {
 func scenario12(scenarioURL func(int) string) string {
 	url := scenarioURL(12)
 	id := uuid.New().String()
-	result := make(chan string)
+	result := make(chan string, 2)
 	var wg sync.WaitGroup
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
-	// when the event stream racer stops, it checks that it stopped promptly; the check's response is the scenario result
-	var checked string
-	check := func() {
-		// the racer's context is cancelled when it loses, so check with a context that isn't
-		req, newReqErr := http.NewRequestWithContext(context.WithoutCancel(ctx), "GET", fmt.Sprintf("%s?check=%s", url, id), nil)
-		if newReqErr != nil {
-			checked = newReqErr.Error()
-			return
-		}
-		resp, reqErr := http.DefaultClient.Do(req)
-		if reqErr != nil {
-			checked = reqErr.Error()
-			return
-		}
-		defer resp.Body.Close()
-		body, _ := io.ReadAll(resp.Body)
-		checked = string(body)
-	}
+	retrying := func() (string, error) {
+		// cleanup: release, and wait for the response; the racer is cancelled when it loses,
+		// so the release uses a context that isn't
+		defer func() {
+			req, newReqErr := http.NewRequestWithContext(context.WithoutCancel(ctx), "GET", fmt.Sprintf("%s?release=%s", url, id), nil)
+			if newReqErr != nil {
+				return
+			}
+			resp, reqErr := http.DefaultClient.Do(req)
+			if reqErr != nil {
+				return
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+		}()
 
-	events := func() (string, error) {
-		defer check()
-
-		lastEventID := ""
-		retry := 3 * time.Second
 		for {
-			req, newReqErr := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("%s?events=%s", url, id), nil)
+			req, newReqErr := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("%s?attempt=%s", url, id), nil)
 			if newReqErr != nil {
 				return "", newReqErr
 			}
-			req.Header.Set("Accept", "text/event-stream")
-			if lastEventID != "" {
-				req.Header.Set("Last-Event-ID", lastEventID)
-			}
-
 			resp, reqErr := http.DefaultClient.Do(req)
 			if reqErr != nil {
 				return "", reqErr
 			}
-			if resp.StatusCode != http.StatusOK {
-				_ = resp.Body.Close()
-				return "", errors.New("non-200 HTTP response")
-			}
-
-			data := ""
-			scanner := bufio.NewScanner(resp.Body)
-			for scanner.Scan() {
-				line := scanner.Text()
-				switch {
-				case line == "":
-					if data == "right" {
-						_ = resp.Body.Close()
-						return data, nil
-					}
-					data = ""
-				case strings.HasPrefix(line, "id:"):
-					lastEventID = strings.TrimSpace(line[len("id:"):])
-				case strings.HasPrefix(line, "data:"):
-					data += strings.TrimSpace(line[len("data:"):])
-				case strings.HasPrefix(line, "retry:"):
-					if ms, err := strconv.Atoi(strings.TrimSpace(line[len("retry:"):])); err == nil {
-						retry = time.Duration(ms) * time.Millisecond
-					}
-				}
-			}
+			body, readErr := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
-			if scanErr := scanner.Err(); scanErr != nil {
-				return "", scanErr
+			if readErr != nil {
+				return "", readErr
 			}
 
-			// the stream was closed, so wait the retry delay and then reconnect,
-			// unless the race is over (time.Sleep would not notice the cancellation)
+			if resp.StatusCode == http.StatusOK {
+				return string(body), nil
+			}
+			seconds, parseErr := strconv.Atoi(resp.Header.Get("Retry-After"))
+			if resp.StatusCode != http.StatusServiceUnavailable || parseErr != nil {
+				return "", errors.New("invalid response")
+			}
+
+			// wait before retrying, unless the race is over (time.Sleep would not notice the cancellation)
 			select {
 			case <-ctx.Done():
 				return "", ctx.Err()
-			case <-time.After(retry):
+			case <-time.After(time.Duration(seconds) * time.Second):
 			}
 		}
 	}
 
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		text, err := events()
-		if err == nil {
-			result <- text
+	plain := func() (string, error) {
+		req, newReqErr := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("%s?%s", url, id), nil)
+		if newReqErr != nil {
+			return "", newReqErr
 		}
-	}()
-	go func() {
-		defer wg.Done()
-		text, err := httpText(fmt.Sprintf("%s?%s", url, id), ctx)
-		if err == nil {
-			result <- text
+		resp, reqErr := http.DefaultClient.Do(req)
+		if reqErr != nil {
+			return "", reqErr
 		}
+		defer resp.Body.Close()
+		body, readErr := io.ReadAll(resp.Body)
+		if readErr != nil {
+			return "", readErr
+		}
+		if resp.StatusCode != http.StatusOK {
+			return "", errors.New("non-200 HTTP response")
+		}
+		return string(body), nil
+	}
+
+	for _, racer := range []func() (string, error){retrying, plain} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			text, err := racer()
+			if err == nil {
+				result <- text
+			}
+		}()
+	}
+	// if both racers fail, there's no winner
+	go func() {
+		wg.Wait()
+		close(result)
 	}()
 
+	// the winner (unused: the result comes from the after request)
 	<-result
+	// cancel the loser, and wait until it, including its cleanup, has stopped
 	cancel()
 	wg.Wait()
 
-	return checked
+	resp, reqErr := http.Get(fmt.Sprintf("%s?after=%s", url, id))
+	if reqErr != nil {
+		return reqErr.Error()
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return string(body)
+}
+
+func scenario13(scenarioURL func(int) string) string {
+	url := scenarioURL(13)
+	id := uuid.New().String()
+	// a buffered channel as a semaphore: at most 10 requests open at a time
+	permits := make(chan struct{}, 10)
+	var wg sync.WaitGroup
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+
+	request := func() error {
+		req, newReqErr := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("%s?%s", url, id), nil)
+		if newReqErr != nil {
+			return newReqErr
+		}
+		resp, reqErr := http.DefaultClient.Do(req)
+		if reqErr != nil {
+			return reqErr
+		}
+		defer resp.Body.Close()
+		if _, readErr := io.Copy(io.Discard, resp.Body); readErr != nil {
+			return readErr
+		}
+		if resp.StatusCode != http.StatusOK {
+			return errors.New("non-200 HTTP response")
+		}
+		return nil
+	}
+
+	for i := 0; i < 200 && ctx.Err() == nil; i++ {
+		// wait until fewer than 10 requests are open
+		permits <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-permits }()
+			if err := request(); err != nil {
+				// a failed request stops the others
+				cancel(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if err := context.Cause(ctx); err != nil {
+		return err.Error()
+	}
+
+	resp, reqErr := http.Get(fmt.Sprintf("%s?result=%s", url, id))
+	if reqErr != nil {
+		return reqErr.Error()
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return string(body)
+}
+
+func scenario14(scenarioURL func(int) string) string {
+	url := scenarioURL(14)
+	id := uuid.New().String()
+	// a buffered channel as a semaphore: at most 10 requests open at a time
+	permits := make(chan struct{}, 10)
+	var wg sync.WaitGroup
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+
+	// one attempt, holding a permit; the timeout cancels the request, which closes its connection
+	attempt := func(item int) error {
+		permits <- struct{}{}
+		defer func() { <-permits }()
+
+		attemptCtx, attemptCancel := context.WithTimeout(ctx, 1*time.Second)
+		defer attemptCancel()
+		req, newReqErr := http.NewRequestWithContext(attemptCtx, "GET", fmt.Sprintf("%s?%s=%d", url, id, item), nil)
+		if newReqErr != nil {
+			return newReqErr
+		}
+		resp, reqErr := http.DefaultClient.Do(req)
+		if reqErr != nil {
+			return reqErr
+		}
+		defer resp.Body.Close()
+		if _, readErr := io.Copy(io.Discard, resp.Body); readErr != nil {
+			return readErr
+		}
+		if resp.StatusCode != http.StatusOK {
+			return errors.New("non-200 HTTP response")
+		}
+		return nil
+	}
+
+	for item := 0; item < 100; item++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				err := attempt(item)
+				if err == nil || ctx.Err() != nil {
+					return
+				}
+				if !errors.Is(err, context.DeadlineExceeded) {
+					// a failed request stops the others
+					cancel(err)
+					return
+				}
+				// timed out: request the item again
+			}
+		}()
+	}
+	wg.Wait()
+	if err := context.Cause(ctx); err != nil {
+		return err.Error()
+	}
+
+	resp, reqErr := http.Get(fmt.Sprintf("%s?result=%s", url, id))
+	if reqErr != nil {
+		return reqErr.Error()
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return string(body)
+}
+
+func scenario15(scenarioURL func(int) string) string {
+	url := scenarioURL(15)
+	id := uuid.New().String()
+	var wg sync.WaitGroup
+	// the first failure cancels the context, with the failure as its cause, which cancels the other requests
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+
+	request := func() (string, error) {
+		req, newReqErr := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("%s?%s", url, id), nil)
+		if newReqErr != nil {
+			return "", newReqErr
+		}
+		resp, reqErr := http.DefaultClient.Do(req)
+		if reqErr != nil {
+			return "", reqErr
+		}
+		defer resp.Body.Close()
+		body, readErr := io.ReadAll(resp.Body)
+		if readErr != nil {
+			return "", readErr
+		}
+		if resp.StatusCode != http.StatusOK {
+			return "", errors.New("non-200 HTTP response")
+		}
+		return string(body), nil
+	}
+
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := request(); err != nil {
+				// only the first cause is kept
+				cancel(err)
+			}
+		}()
+	}
+	// wait until all the requests have stopped
+	wg.Wait()
+	// expected: one of the requests failed (context.Cause(ctx) is the failure)
+
+	resp, reqErr := http.Get(fmt.Sprintf("%s?result=%s", url, id))
+	if reqErr != nil {
+		return reqErr.Error()
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return string(body)
 }
 
 var scenarios = []func(func(int) string) string{
-	scenario1, scenario2, scenario3, scenario4, scenario5, scenario6, scenario7, scenario8, scenario9, scenario10, scenario11, scenario12,
+	scenario1, scenario2, scenario3, scenario4, scenario5, scenario6, scenario7, scenario8, scenario9, scenario10, scenario11, scenario12, scenario13, scenario14, scenario15,
 }
 
 // With no arguments, runs all scenarios against http://localhost:8080

@@ -12,13 +12,15 @@ import org.http4s._
 import org.http4s.client.Client
 import org.http4s.client.dsl.io._
 import org.http4s.ember.client.EmberClientBuilder
+import org.http4s.headers.`Retry-After`
 
 import java.lang.management.ManagementFactory
 import java.security.MessageDigest
+import java.util.UUID
 import scala.concurrent.duration._
 import scala.util.Random
 
-object EasyRacerClient extends IOApp.Simple {
+object EasyRacerClient extends IOApp {
   val cr = EmberClientBuilder.default[IO]
     .withMaxTotal(12000)
     .build
@@ -187,7 +189,7 @@ object EasyRacerClient extends IOApp.Simple {
   def scenario9(client: Client[IO], scenarioUrl: Int => Uri) = {
     val req = for {
       body <- client.expect[String](scenarioUrl(9))
-      _ = println(body)
+      _ <- IO.consoleForIO.errorln(body)
       now <- Clock[IO].realTimeInstant
     } yield
       now -> body
@@ -233,7 +235,63 @@ object EasyRacerClient extends IOApp.Simple {
     req.raceSuccess(req.raceSuccess(req))
   }
 
-  def all(client: Client[IO], scenarioUrl: Int => Uri) =
+  def scenario12(client: Client[IO], scenarioUrl: Int => Uri): IO[String] = {
+    val url = scenarioUrl(12)
+    val id = UUID.randomUUID().toString
+
+    // on a 503, IO.sleep waits the Retry-After delay; the sleep is cancelled when this racer loses
+    def attempt: IO[String] =
+      client.run(GET(url +? ("attempt" -> id))).use { r =>
+        (r.status, r.headers.get[`Retry-After`].flatMap(_.retry.toOption)) match {
+          case (Status.Ok, _)                         => r.as[String].map(_.asRight[FiniteDuration])
+          case (Status.ServiceUnavailable, Some(secs)) => IO.pure(secs.seconds.asLeft[String])
+          case (status, _)                            => IO.raiseError(new RuntimeException(s"attempt: $status"))
+        }
+      }.flatMap {
+        case Right(body) => IO.pure(body)
+        case Left(delay) => IO.sleep(delay) *> attempt
+      }
+
+    // finalizers are uncancelable, so the release request can still be made after the racer is cancelled
+    val release = client.expect[String](GET(url +? ("release" -> id))).void
+    val retrying = attempt.guarantee(release)
+
+    val plain = client.expect[String](GET(url +? id))
+
+    // IO.race cancels the loser and waits for its finalizers, so the release response has arrived when it returns
+    IO.race(retrying, plain) *> client.expect[String](GET(url +? ("after" -> id)))
+  }
+
+  def scenario13(client: Client[IO], scenarioUrl: Int => Uri): IO[String] = {
+    val url = scenarioUrl(13)
+    val id = UUID.randomUUID().toString
+    val req = client.expect[String](GET(url +? id))
+
+    // at most 10 requests run at a time, and the next one starts as soon as one completes
+    List.fill(200)(req).parSequenceN(10) *> client.expect[String](GET(url +? ("result" -> id)))
+  }
+
+  def scenario14(client: Client[IO], scenarioUrl: Int => Uri): IO[String] = {
+    val url = scenarioUrl(14)
+    val id = UUID.randomUUID().toString
+
+    // timeoutTo cancels the request, which closes its connection, before requesting the item again
+    def req(item: Int): IO[String] =
+      client.expect[String](GET(url +? (id -> item.toString))).timeoutTo(1.second, IO.defer(req(item)))
+
+    (0 until 100).toList.parTraverseN(10)(req) *> client.expect[String](GET(url +? ("result" -> id)))
+  }
+
+  def scenario15(client: Client[IO], scenarioUrl: Int => Uri): IO[String] = {
+    val url = scenarioUrl(15)
+    val id = UUID.randomUUID().toString
+    val req = client.expect[String](GET(url +? id))
+
+    // parSequence fails fast: the failed request cancels the others and waits for them to stop
+    List.fill(5)(req).parSequence.attempt *> client.expect[String](GET(url +? ("result" -> id)))
+  }
+
+  def scenarios(client: Client[IO], scenarioUrl: Int => Uri): List[IO[String]] =
     List(
       scenario1 _,
       scenario2 _,
@@ -246,19 +304,40 @@ object EasyRacerClient extends IOApp.Simple {
       scenario9 _,
       scenario10 _,
       scenario11 _,
-    ).parTraverse { f =>
+      scenario12 _,
+      scenario13 _,
+      scenario14 _,
+      scenario15 _,
+    ).map { f =>
       f(client, scenarioUrl)
     }
 
-  def run: IO[Unit] = {
-    val nar = new RuntimeException("not all right")
-    def scenarioUrl(scenario: Int) = Uri.unsafeFromString(s"http://localhost:8080/$scenario")
+  def all(client: Client[IO], scenarioUrl: Int => Uri) =
+    scenarios(client, scenarioUrl).parSequence
 
-    cr.use { client =>
-      val ios    = all(client, scenarioUrl)
-      val result = ios.map { _.forall(_ == "right") }
+  // With no arguments, runs all scenarios against http://localhost:8080
+  // With a scenario number and a base URL, runs that scenario and prints its result
+  def run(args: List[String]): IO[ExitCode] = args match {
+    case List(num, baseUrl) =>
+      def scenarioUrl(scenario: Int) = Uri.unsafeFromString(s"${baseUrl.stripSuffix("/")}/$scenario")
+      cr.use { client =>
+        val ios = scenarios(client, scenarioUrl)
+        num.toIntOption.filter(n => n >= 1 && n <= ios.size) match {
+          case Some(n) => ios(n - 1).flatMap(IO.println).as(ExitCode.Success)
+          case None    => IO.consoleForIO.errorln(s"Unknown scenario: $num").as(ExitCode(2))
+        }
+      }
 
-      result.ifM(IO.unit, IO.raiseError[Unit](nar))
-    }
+    case Nil =>
+      val nar = new RuntimeException("not all right")
+      def scenarioUrl(scenario: Int) = Uri.unsafeFromString(s"http://localhost:8080/$scenario")
+
+      cr.use { client =>
+        all(client, scenarioUrl).flatTap(IO.println).map(_.forall(_ == "right"))
+          .ifM(IO.pure(ExitCode.Success), IO.raiseError(nar))
+      }
+
+    case _ =>
+      IO.consoleForIO.errorln("usage: scala-ce3 [<scenario 1-15> <base url>]").as(ExitCode(2))
   }
 }

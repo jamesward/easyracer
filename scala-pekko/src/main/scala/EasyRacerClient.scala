@@ -1,16 +1,17 @@
-import org.apache.pekko.NotUsed
+import org.apache.pekko.{Done, NotUsed}
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.http.scaladsl.model.Uri.Query
 import org.apache.pekko.http.scaladsl.model.{HttpResponse, StatusCode, StatusCodes}
-import org.apache.pekko.stream.scaladsl.Keep
+import org.apache.pekko.stream.scaladsl.{Keep, Sink}
 import com.sun.management.OperatingSystemMXBean
 import io.netty.channel.nio.NioEventLoopGroup
 import org.asynchttpclient.Dsl.*
 
 import java.lang.management.ManagementFactory
 import java.security.MessageDigest
-import java.util.concurrent.{ExecutorService, Executors}
-import scala.concurrent.{ExecutionContext, Future}
+import java.util.UUID
+import java.util.concurrent.{ExecutorService, Executors, TimeoutException}
+import scala.concurrent.{ExecutionContext, Future, Promise}
 import scala.util.Random
 //import org.apache.pekko.http.scaladsl.Http
 import org.apache.pekko.http.scaladsl.model.{HttpRequest, Uri}
@@ -184,11 +185,124 @@ object EasyRacerClient:
 
       req.merge(req).merge(req).take(1)
 
-  val scenarios: Seq[Flow[HttpFlow, String, NotUsed]] =
-    Seq(scenario1, scenario2, scenario3, scenario4, scenario5, scenario6, scenario7, scenario8, scenario9, scenario10, scenario11)
+  val scenario12: Flow[HttpFlow, String, NotUsed] =
+    Flow[HttpFlow].flatMapConcat: httpFlow =>
+      val path = Uri("/12")
+      val id = UUID.randomUUID().toString
 
-@main def run(): Unit =
+      def req(query: Query): Source[HttpResponse, NotUsed] =
+        Source.single(HttpRequest(uri = path.withQuery(query))).via(httpFlow)
+
+      def body(resp: HttpResponse): Source[String, ?] =
+        resp.entity.dataBytes.fold(ByteString.empty)(_ ++ _).map(_.utf8String)
+
+      // on a 503, waits the Retry-After delay (cancelled with the stream), then makes the request again
+      def attempt: Source[String, NotUsed] =
+        req(Query("attempt" -> id)).flatMapConcat: resp =>
+          resp.status match
+            case StatusCodes.ServiceUnavailable =>
+              resp.discardEntityBytes()
+              val retryAfter = resp.headers.find(_.is("retry-after")).flatMap(_.value.trim.toIntOption).getOrElse(1)
+              Source.single(()).delay(retryAfter.seconds).flatMapConcat(_ => attempt)
+            case status if status.isSuccess => body(resp)
+            case status => Source.failed(RuntimeException(s"unexpected status $status"))
+
+      // when racer 1 stops for any reason, including cancellation, it makes the release request;
+      // racer 1 hasn't stopped until the release response arrives
+      val released = Promise[Done]()
+      val racer1 = attempt
+        .watchTermination: (_, done) =>
+          done.onComplete: _ =>
+            released.completeWith(req(Query("release" -> id)).flatMapConcat(body).runWith(Sink.ignore))
+          NotUsed
+
+      val racer2 = req(Query(id -> Query.EmptyValue)).flatMapConcat: resp =>
+        if resp.status.isSuccess then body(resp) else Source.empty
+
+      // the winner's body is not the result: after the race, including the loser's release, the after request is the result
+      racer1.merge(racer2).take(1)
+        .flatMapConcat(_ => Source.future(released.future))
+        .flatMapConcat(_ => req(Query("after" -> id)).flatMapConcat(body))
+
+  val scenario13: Flow[HttpFlow, String, NotUsed] =
+    Flow[HttpFlow].flatMapConcat: httpFlow =>
+      val path = Uri("/13")
+      val id = UUID.randomUUID().toString
+
+      def req(query: Query): Source[String, NotUsed] =
+        Source.single(HttpRequest(uri = path.withQuery(query))).via(httpFlow).flatMapConcat: resp =>
+          if resp.status.isSuccess then resp.entity.dataBytes.fold(ByteString.empty)(_ ++ _).map(_.utf8String)
+          else Source.failed(RuntimeException(s"unexpected status ${resp.status}"))
+
+      // at most 10 requests open at a time, the next one opens as soon as one completes
+      Source(1 to 200)
+        .mapAsyncUnordered(10)(_ => req(Query(id -> Query.EmptyValue)).runWith(Sink.ignore))
+        .fold(Done)((done, _) => done)
+        .flatMapConcat(_ => req(Query("result" -> id)))
+
+  val scenario14: Flow[HttpFlow, String, NotUsed] =
+    Flow[HttpFlow].flatMapConcat: httpFlow =>
+      val path = Uri("/14")
+      val id = UUID.randomUUID().toString
+
+      def req(query: Query): Source[String, NotUsed] =
+        Source.single(HttpRequest(uri = path.withQuery(query))).via(httpFlow).flatMapConcat: resp =>
+          if resp.status.isSuccess then resp.entity.dataBytes.fold(ByteString.empty)(_ ++ _).map(_.utf8String)
+          else Source.failed(RuntimeException(s"unexpected status ${resp.status}"))
+
+      // the timeout fails the stream, which cancels the request (closing its connection), then the item is requested again
+      def item(i: Int): Source[String, NotUsed] =
+        val attempt = req(Query(id -> i.toString)).completionTimeout(1.second)
+        attempt.recoverWithRetries(-1, { case _: TimeoutException => attempt })
+
+      // at most 10 items open at a time
+      Source(0 until 100)
+        .mapAsyncUnordered(10)(i => item(i).runWith(Sink.ignore))
+        .fold(Done)((done, _) => done)
+        .flatMapConcat(_ => req(Query("result" -> id)))
+
+  val scenario15: Flow[HttpFlow, String, NotUsed] =
+    Flow[HttpFlow].flatMapConcat: httpFlow =>
+      val path = Uri("/15")
+      val id = UUID.randomUUID().toString
+
+      def req(query: Query): Source[String, NotUsed] =
+        Source.single(HttpRequest(uri = path.withQuery(query))).via(httpFlow).flatMapConcat: resp =>
+          if resp.status.isSuccess then resp.entity.dataBytes.fold(ByteString.empty)(_ ++ _).map(_.utf8String)
+          else Source.failed(RuntimeException(s"unexpected status ${resp.status}"))
+
+      // each task signals when it has stopped, whether it completed, failed or was cancelled
+      val stopped = Seq.fill(5)(Promise[Done]())
+      val tasks = stopped.map: stop =>
+        req(Query(id -> Query.EmptyValue))
+          .watchTermination: (_, done) =>
+            stop.completeWith(done.recover(_ => Done))
+            NotUsed
+
+      // merge fails as soon as one task fails, cancelling the others; once they've all stopped, the result request
+      tasks.reduce(_ merge _)
+        .fold(Done)((done, _) => done)
+        .recover(_ => Done)
+        .flatMapConcat(_ => Source.future(Future.sequence(stopped.map(_.future))))
+        .flatMapConcat(_ => req(Query("result" -> id)))
+
+  val scenarios: Seq[Flow[HttpFlow, String, NotUsed]] =
+    Seq(scenario1, scenario2, scenario3, scenario4, scenario5, scenario6, scenario7, scenario8, scenario9, scenario10, scenario11, scenario12,
+        scenario13, scenario14, scenario15)
+
+// With no arguments, runs all scenarios against http://localhost:8080
+// With a scenario number and a base URL, runs that scenario and prints its result
+@main def run(args: String*): Unit =
   import EasyRacerClient.*
+  val (selected, host, port) = args match
+    case Seq() =>
+      (scenarios, "localhost", 8080)
+    case Seq(num, baseUrl) if num.toIntOption.exists(n => n >= 1 && n <= scenarios.size) =>
+      val uri = Uri(baseUrl)
+      (Seq(scenarios(num.toInt - 1)), uri.authority.host.address, uri.effectivePort)
+    case _ =>
+      Console.err.println("usage: scala-pekko [<scenario 1-15> <base url>]")
+      sys.exit(2)
   // Pekko HTTP does not handle request cancellation, hence using AsyncHttpClient adapted to Pekko Streams
   val ahc = asyncHttpClient(
     config()
@@ -199,10 +313,10 @@ object EasyRacerClient:
   )
   val httpFlow =
 //    Http().outgoingConnection("localhost", 8080)
-    ahc.outgoingConnection("localhost", 8080)
+    ahc.outgoingConnection(host, port)
   try
     Await.ready(
-      Source(scenarios)
+      Source(selected)
         .flatMapConcat(Source.single(httpFlow).via(_))
         .runForeach(println),
       Duration.Inf

@@ -14,13 +14,11 @@ Racer HTTP server.
 ## Requirements
 
 -   **JDK 25**
--   **Docker**, for the integration-test container
+-   **Docker**, to run the scenario server
 -   The Gradle wrapper included in this directory
 
 The build resolves Diesel from the Maven repositories configured in
-`build.gradle`. The current `gradle.properties` uses the `0.12-SNAPSHOT`
-Diesel version, so access to the configured snapshot repository may be
-required.
+`build.gradle`, using the Diesel version set in `gradle.properties`.
 
 ## Project layout
 
@@ -30,13 +28,13 @@ java-diesel/
 ├── gradle.properties
 ├── gradlew
 ├── gradlew.bat
+├── settings.gradle
 └── src/
-    ├── main/java/es/tonivade/racer/
-    │   ├── Http.java
-    │   ├── HttpImpl.java
-    │   └── Scenarios.java
-    └── test/java/es/tonivade/racer/
-        └── ScenariosTest.java
+    └── main/java/es/tonivade/racer/
+        ├── Http.java
+        ├── HttpImpl.java
+        ├── Main.java
+        └── Scenarios.java
 ```
 
 -   **`Http`** declares the HTTP effect used by Diesel programs. The
@@ -46,10 +44,11 @@ java-diesel/
     `sendAsync`. Redirects are not followed automatically, and
     connection establishment has a five-second timeout. Individual
     requests do not have a global request timeout.
--   **`Scenarios`** defines the eleven scenario programs using Diesel
-    combinators. 
--   **`ScenariosTest`** runs the scenarios as integration tests against
-    the official Easy Racer container.
+-   **`Scenarios`** defines the fifteen scenario programs using Diesel
+    combinators.
+-   **`Main`** runs one scenario, given its number and the scenario
+    server's base URL, and prints its result. With no arguments it runs
+    all the scenarios against `http://localhost:8080`.
 
 ## Implementation approach
 
@@ -73,6 +72,13 @@ The implementation uses:
     handle unsuccessful requests.
 -   **`interruptibleTask`** for the CPU-intensive SHA-512 loop in
     scenario 10, which must stop when it loses the race.
+-   **`ensuring`** for the release request that the retrying racer of
+    scenario 12 makes when it stops.
+-   **`parAll`** to run programs in parallel, failing fast and cancelling
+    the rest when one fails, and **`Semaphore`** to bound how many run at
+    once.
+-   **`timeout`** and **`retryWhile`** to cancel and retry a request
+    that takes too long.
 
 ### Scenario-specific details
 
@@ -82,87 +88,74 @@ The implementation uses:
 -   **Scenario 7** starts a second request after a three-second delay.
 -   **Scenario 8** uses `bracket` to associate resource release with the
     resource's use.
--   **Scenario 9** records a timestamp with each response and assembles
-    the response values in completion-time order.
+-   **Scenario 9** records a timestamp with each response, discards the
+    non-200 responses, and assembles the response values in
+    completion-time order.
 -   **Scenario 10** races the initial HTTP request against the
     interruptible CPU task. In parallel, it polls the server with the
     current process CPU load until the server reports success or a
     failure occurs.
 -   **Scenario 11** races one request against a nested race of two
     requests.
+-   **Scenario 12** races a request that is retried after its
+    `Retry-After` delay against a plain request. The retry wait uses
+    `delayed`, which is cancelable, so the retrying racer stops when the
+    plain request wins. Its `ensuring` finalizer, which can't be
+    cancelled, makes the release request, and `parAny` completes only
+    after the loser has stopped and run its finalizers, so the `after`
+    request follows the release response.
+-   **Scenario 13** makes 200 requests with `parAll`, each holding a
+    permit of a ten-permit `Semaphore` while it is open.
+-   **Scenario 14** requests 100 items with `parAll` and a ten-permit
+    `Semaphore`. Each attempt has a one-second `timeout`, which cancels
+    the request; Diesel cancels the `HttpClient.sendAsync` future, which
+    closes its connection. `retryWhile` requests the item again after a
+    timeout.
+-   **Scenario 15** runs five requests with `parAll`, which is
+    fail-fast: the failed request cancels the others, and `parAll`
+    completes once they have stopped.
 
-## Run the tests
+## Build
 
 Run these commands from the `java-diesel` directory.
 
-Run the full integration-test suite:
-
 ``` bash
-./gradlew test
+./gradlew installDist
 ```
 
-On Windows, use:
+This creates the launcher `build/install/java-diesel/bin/java-diesel`.
 
-``` bat
-gradlew.bat test
-```
+## Run
 
-The tests use Testcontainers to start `ghcr.io/jamesward/easyracer`
-automatically. Docker must be running and able to pull and run that
-image.
-
-Each scenario test has a 30-second JUnit timeout. Scenario 4 also has
-its own one-second timeout on the designated request.
-
-## Generate the coverage report
-
-Run:
-
-``` bash
-./gradlew test jacocoTestReport
-```
-
-The JaCoCo HTML report is generated at:
-
-``` text
-build/reports/jacoco/test/html/index.html
-```
-
-The XML report is generated at:
-
-``` text
-build/reports/jacoco/report.xml
-```
-
-## Run against a local Easy Racer server
-
-The integration tests start their own server container. If you want to
-start the server manually for development, run this from a terminal with
-Docker:
+Start a scenario server:
 
 ``` bash
 docker run --rm -it -p 8080:8080 ghcr.io/jamesward/easyracer --debug
 ```
 
-The server will be available at `http://localhost:8080`.
+Run one scenario:
 
-The `Scenarios` class accepts a base URI in its constructor, so it can
-be configured to target a local server:
+``` bash
+build/install/java-diesel/bin/java-diesel 4 http://localhost:8080
+```
 
-``` java
-var scenarios = new Scenarios(URI.create("http://localhost:8080"));
-try {
-  var result = scenarios.scenario1().eval(new HttpImpl());
-  System.out.println(result);
-} finally {
-  scenarios.close();
-}
+Run all scenarios against `http://localhost:8080`:
+
+``` bash
+build/install/java-diesel/bin/java-diesel
+```
+
+## Verify
+
+Verify all scenarios against a scenario server started with a random
+seed:
+
+``` bash
+../.github/scripts/verify.sh build/install/java-diesel/bin/java-diesel
 ```
 
 ## Notes
 
--   These are integration tests: they exercise the actual Easy Racer
-    server rather than mocking its responses.
 -   The HTTP client disables automatic redirect following because some
     scenarios use redirect status codes as part of their protocol.
 -   Request timeouts should be applied where a scenario requires them; a

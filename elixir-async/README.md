@@ -1,18 +1,30 @@
 Elixir + Task (async)
 -----------------------
 
-## How to run in local
+Requires Elixir and Erlang/OTP (e.g. `nix-shell -p beam27Packages.elixir_1_18 beam27Packages.erlang`).
 
-```bash
-mix deps.get
-mix test
+Build the `easy_racer` escript:
+```
+MIX_ENV=prod mix escript.build
 ```
 
-Docker must be running; tests use Testcontainers to start the scenario server.
+Run all scenarios against a manually started scenario server on `localhost:8080`:
+```
+./easy_racer
+```
+
+Run one scenario:
+```
+./easy_racer 4 http://localhost:8080
+```
+
+Verify all scenarios against a scenario server started with a random seed:
+```
+../.github/scripts/verify.sh ./easy_racer
+```
 
 ## Interesting links
 
 - [Requirements to implement the scenarios](../README.md)
 - https://elixir-lang.org/docs.html
 - https://hexdocs.pm/elixir/Task.html
-- https://hex.pm/packages/testcontainers
