@@ -1,3 +1,7 @@
+enablePlugins(JavaAppPackaging)
+
+name := "scala-zio"
+
 scalaVersion := "3.10.1"
 
 fork := true
@@ -9,12 +13,7 @@ libraryDependencies ++= Seq(
   "dev.zio" %% "zio-concurrent" % zioVersion,
   "dev.zio" %% "zio-http" % "3.12.0",
   "dev.zio" %% "zio-direct" % "1.0.0-RC7",
-  "dev.zio" %% "zio-test" % zioVersion % Test,
-  "dev.zio" %% "zio-test-sbt" % zioVersion % Test,
-  "org.slf4j" % "slf4j-simple" % "2.0.20" % Test,
-  "com.dimafeng" %% "testcontainers-scala-core" % "0.44.1" % Test
 )
 
-testFrameworks += new TestFramework("zio.test.sbt.ZTestFramework")
-
-Test / fork := true
+// a stable path for the launcher: universal/stage/bin/scala-zio
+Universal / target := baseDirectory.value / "universal"

@@ -141,6 +141,33 @@ object EasyRacerClient extends ZIOAppDefault:
       val winner = req.race(req).race(req).run
       winner.body.asString.run
 
+  def scenario12(scenarioUrl: Int => String) =
+    val url = scenarioUrl(12)
+
+    // reads one event stream, then waits the retry delay and reconnects, until `right` is received
+    def events(id: String, lastEventId: Option[String], retry: Duration): ZIO[Client, Throwable, String] =
+      defer:
+        val req = Request.get(url + s"?events=$id")
+          .addHeader(Header.Accept(MediaType.text.`event-stream`))
+          .addHeaders(Headers(lastEventId.map(Header.Custom("Last-Event-ID", _))))
+        val (right, newLastEventId, newRetry) = ZIO.scoped:
+          Client.streaming(req).filterOrFail(_.status.isSuccess)(Error()).flatMap:
+            _.body.asServerSentEvents[String].runFold((false, lastEventId, retry)):
+              case ((right, lastId, lastRetry), event) =>
+                (right || event.data == "right", event.id.orElse(lastId), event.retry.getOrElse(lastRetry))
+        .run
+        if right then "right"
+        else events(id, newLastEventId, newRetry).delay(newRetry).run
+
+    defer:
+      val id = Random.nextUUID.run.toString
+      val plain = Client.batched(Request.get(url + s"?$id")).filterOrFail(_.status.isSuccess)(Error())
+      // when the event stream racer stops, it checks that it stopped promptly; the check's response is the scenario result
+      val checked = Promise.make[Nothing, String].run
+      val check = Client.batched(Request.get(url + s"?check=$id")).flatMap(_.body.asString).orDie.flatMap(checked.succeed)
+      events(id, None, 3.seconds).ensuring(check).race(plain).run
+      checked.await.run
+
   def scenarios(scenarioUrl: Int => String) = Seq(
     scenario1,
     scenario2,
@@ -153,6 +180,7 @@ object EasyRacerClient extends ZIOAppDefault:
     scenario9,
     scenario10,
     scenario11,
+    scenario12,
   ).map(_.apply(scenarioUrl))
 
 //  def scenarios(scenarioUrl: Int => String) = Seq(scenario11).map(_.apply(scenarioUrl))
@@ -161,9 +189,23 @@ object EasyRacerClient extends ZIOAppDefault:
 
   val clientConfig = Client.Config.default.disabledConnectionPool
 
+  // With no arguments, runs all scenarios against http://localhost:8080
+  // With a scenario number and a base URL, runs that scenario and prints its result
   override val run =
-    def scenarioUrl(scenario: Int) = s"http://localhost:8080/$scenario"
-    all(scenarioUrl).debug.filterOrDie(_.forall(_ == "right"))(Error("not all right")).provide(
+    val program =
+      getArgs.flatMap:
+        case Chunk(num, baseUrl) =>
+          val all = scenarios(scenario => s"${baseUrl.stripSuffix("/")}/$scenario")
+          num.toIntOption.filter(n => n >= 1 && n <= all.size) match
+            case Some(n) => all(n - 1).flatMap(result => Console.printLine(result))
+            case None => ZIO.fail(Error(s"Unknown scenario: $num"))
+        case Chunk() =>
+          def scenarioUrl(scenario: Int) = s"http://localhost:8080/$scenario"
+          all(scenarioUrl).debug.filterOrDie(_.forall(_ == "right"))(Error("not all right"))
+        case _ =>
+          ZIO.fail(Error("usage: scala-zio [<scenario 1-12> <base url>]"))
+
+    program.provideSome[ZIOAppArgs](
       ZLayer.succeed(clientConfig),
       Client.live,
       ZLayer.succeed(NettyConfig.default),

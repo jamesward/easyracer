@@ -60,11 +60,11 @@ A scenario server validates the implementations of 12 scenarios:
     ```
     The winner returns a 200 response with a body containing `right`
 
-9. Make 10 concurrent requests where 5 return a 200 response with a letter
+9. Make 10 concurrent requests where some return a 200 response with part of the answer, and the others don't
     ```
     GET /9
     ```
-    When assembled in order of when they responded, form the "right" answer
+    Discard the non-200 responses. The bodies of the 200 responses, assembled in the order they responded, form the "right" answer. Don't assume how many 200 responses there are: with a seed, it's not 5
 
 10. This scenario validates that a computationally heavy task can be run in parallel to another task, and then cancelled.
 
@@ -103,16 +103,25 @@ A scenario server validates the implementations of 12 scenarios:
     GET /12?{same_id_as_racer_1}
     ```
 
-    **Racer 2** wins with a 200 response containing `right` while **Racer 1** is waiting to reconnect. **Racer 1** must then be cancelled promptly: it must not reconnect, and its check request must arrive within 500ms of the winning response. The server varies the number of reconnects, the `retry` delays, and the event ids, and rejects reconnects that come too early or with the wrong `Last-Event-ID`.
+    **Racer 2** wins with a 200 response while **Racer 1** is waiting to reconnect. **Racer 1** must then be cancelled promptly: it must not reconnect, and its check request must arrive within 500ms of the winning response. The server varies the number of reconnects, the `retry` delays, and the event ids, and rejects reconnects that come too early or with the wrong `Last-Event-ID`.
 
     The check request's response is the result of this scenario, with a body containing `right` if the race was handled correctly, or a description of what went wrong otherwise.
 
-The scenario server has a public container `ghcr.io/jamesward/easyracer` and if you contribute your client to this repo, use Testcontainers and include automated integration tests.
-
-For local dev you can spin up the server via Docker:
+The scenario server has a public container `ghcr.io/jamesward/easyracer`. For local dev you can spin up the server via Docker:
 ```
 docker run -it -p8080:8080 ghcr.io/jamesward/easyracer --debug
 ```
+
+By default, each scenario's answer is `right`. When the server is started with a seed (`--seed <seed>` or the `EASYRACER_SEED` environment variable), each scenario's answer is instead the first 10 hex characters of the SHA-256 of `<seed>:<scenario number>`, so a client can't hard-code its answers. For scenario 9, the answer is split into between 2 and 9 parts, but never 5.
+
+### Verifying a client
+
+A client provides a command that runs one scenario: it's called with the scenario number and the scenario server's base URL (e.g. `4 http://localhost:8080`), and prints the scenario's result as the last line of its output. [`.github/scripts/verify.sh`](.github/scripts/verify.sh) starts a scenario server with a random seed, runs all 12 scenarios, and checks each result. From the client's directory:
+```
+../.github/scripts/verify.sh <run command>
+```
+
+In CI, each client's build and run commands are in [`.github/workflows/clients.pkl`](.github/workflows/clients.pkl), and all 12 scenarios must pass. If you contribute a client, add its `build` and `run` commands there, then regenerate its workflow with `pkl eval --multiple-file-output-path . clients.pkl` (in `.github/workflows`).
 
 ## Clients
 | Source                                                   | Scenario Coverage                                                                                                | Author(s)                                                                                                                                 | Notes                                 |

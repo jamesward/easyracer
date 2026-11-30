@@ -1,8 +1,8 @@
 # AGENTS.md
 
-Easy Racer compares how languages and frameworks handle structured concurrency. Each top-level directory (e.g. `typescript-effect`, `scala-zio`) is an independent client that implements the 11 scenarios described in `README.md`. `scenario-server` is the server that validates them, published as the image `ghcr.io/jamesward/easyracer`.
+Easy Racer compares how languages and frameworks handle structured concurrency. Each top-level directory (e.g. `typescript-effect`, `scala-zio`) is an independent client that implements the 12 scenarios described in `README.md`. `scenario-server` is the server that validates them, published as the image `ghcr.io/jamesward/easyracer`.
 
-Clients are tested against that image, usually through Testcontainers. CI is defined in `.github/workflows/<client>.yaml`, generated from `.github/workflows/clients.pkl`. A client directory may have its own `AGENTS.md` with client-specific instructions.
+Clients are tested against that image. Migrated clients have `build` and `run` commands in `.github/workflows/clients.pkl` and are verified by `.github/scripts/verify.sh`, which starts the server with a random seed and checks all 12 scenarios; the others still use their own Testcontainers tests. CI is defined in `.github/workflows/<client>.yaml`, generated from `.github/workflows/clients.pkl`. A client directory may have its own `AGENTS.md` with client-specific instructions.
 
 ## Local environment: rootless Docker breaks scenario 3
 
@@ -15,6 +15,7 @@ Evidence from 2026-11-03 (typescript-effect, scenario 3 run on its own):
 - From a container on the same Docker network as the server (no port forwarding): 6 of 6 runs passed in 4 to 6 seconds, each with only the one expected reset.
 
 What to do:
+- `.github/scripts/verify.sh` detects rootless Docker and runs the client in a container on the same Docker network as the server, so it isn't affected. Set `EASYRACER_CLIENT_IN_CONTAINER=0` to use the published port instead.
 - If only scenario 3 hangs or times out locally, don't try to fix the client for it. Rerun, or confirm with the same-network check below.
 - To verify scenario 3 without the port forwarder, run the server and the client on a user-defined Docker network and address the server by container name:
   ```sh

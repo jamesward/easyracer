@@ -6,10 +6,12 @@
     paths:
     - go-stdlib/**
     - .github/workflows/go-stdlib.yaml
+    - .github/scripts/verify.sh
   pull_request:
     paths:
     - go-stdlib/**
     - .github/workflows/go-stdlib.yaml
+    - .github/scripts/verify.sh
   workflow_run:
     workflows:
     - scenario-server
@@ -24,7 +26,10 @@ jobs:
     - uses: actions/setup-go@v5
       with:
         go-version-file: go-stdlib/go.mod
-    - run: go test ./...
+    - name: Build
+      run: go build -o easyracer .
+    - name: Verify scenarios
+      run: ../.github/scripts/verify.sh ./easyracer
     defaults:
       run:
         working-directory: go-stdlib

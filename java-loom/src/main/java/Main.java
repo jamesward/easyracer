@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -281,15 +282,114 @@ public class Main {
             }
         }
 
+        public String scenario12() throws InterruptedException {
+            var id = UUID.randomUUID().toString();
+
+            Callable<String> reconnecting = () -> {
+                String lastEventId = null;
+                var retry = Duration.ofSeconds(3);
+                while (true) {
+                    var builder = HttpRequest.newBuilder(url.resolve("/12?events=" + id))
+                            .header("Accept", "text/event-stream");
+                    if (lastEventId != null) {
+                        builder.header("Last-Event-ID", lastEventId);
+                    }
+
+                    var resp = client.send(builder.build(), HttpResponse.BodyHandlers.ofLines());
+                    try (var lines = resp.body()) {
+                        if (resp.statusCode() != 200) {
+                            throw new Exception("invalid response");
+                        }
+
+                        var data = new StringBuilder();
+                        for (var line : (Iterable<String>) lines::iterator) {
+                            if (line.isEmpty()) {
+                                if (data.toString().equals("right")) {
+                                    return "right";
+                                }
+                                data.setLength(0);
+                            } else if (line.startsWith("id:")) {
+                                lastEventId = line.substring(3).strip();
+                            } else if (line.startsWith("data:")) {
+                                data.append(line.substring(5).strip());
+                            } else if (line.startsWith("retry:")) {
+                                retry = Duration.ofMillis(Long.parseLong(line.substring(6).strip()));
+                            }
+                        }
+                    }
+
+                    // the stream was closed, so wait the retry delay and then reconnect
+                    Thread.sleep(retry);
+                }
+            };
+
+            // when the event stream racer stops, it checks that it stopped promptly; the check's response is the scenario result
+            var checked = new AtomicReference<String>();
+            Callable<String> events = () -> {
+                try {
+                    return reconnecting.call();
+                } finally {
+                    var checkReq = HttpRequest.newBuilder(url.resolve("/12?check=" + id)).build();
+                    checked.set(client.send(checkReq, HttpResponse.BodyHandlers.ofString()).body());
+                }
+            };
+
+            Callable<String> plain = () -> {
+                var req = HttpRequest.newBuilder(url.resolve("/12?" + id)).build();
+                var resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+                if (resp.statusCode() == 200) {
+                    return resp.body();
+                } else {
+                    throw new Exception("invalid response");
+                }
+            };
+
+            try (var scope = StructuredTaskScope.open(StructuredTaskScope.Joiner.<String>anySuccessfulResultOrThrow())) {
+                scope.fork(events);
+                scope.fork(plain);
+                scope.join();
+            }
+
+            return checked.get();
+        }
+
+        String scenario(int num) throws InterruptedException {
+            return switch (num) {
+                case 1 -> scenario1();
+                case 2 -> scenario2();
+                case 3 -> scenario3();
+                case 4 -> scenario4();
+                case 5 -> scenario5();
+                case 6 -> scenario6();
+                case 7 -> scenario7();
+                case 8 -> scenario8();
+                case 9 -> scenario9();
+                case 10 -> scenario10();
+                case 11 -> scenario11();
+                case 12 -> scenario12();
+                default -> throw new IllegalArgumentException("Unknown scenario: " + num);
+            };
+        }
+
         List<String> results() throws InterruptedException {
-            return List.of(scenario1(), scenario2(), scenario3(), scenario4(), scenario5(), scenario6(), scenario7(), scenario8(), scenario9(), scenario10(), scenario11());
+            return List.of(scenario1(), scenario2(), scenario3(), scenario4(), scenario5(), scenario6(), scenario7(), scenario8(), scenario9(), scenario10(), scenario11(), scenario12());
 //            return List.of(scenario9());
         }
     }
 
-    void main() throws URISyntaxException, InterruptedException {
-        var scenarios = new Scenarios(new URI("http://localhost:8080"));
-        scenarios.results().forEach(System.out::println);
+    // With no arguments, runs all scenarios against http://localhost:8080
+    // With a scenario number and a base URL, runs that scenario and prints its result
+    void main(String[] args) throws URISyntaxException, InterruptedException {
+        if (args.length == 2) {
+            var scenarios = new Scenarios(new URI(args[1]));
+            System.out.println(scenarios.scenario(Integer.parseInt(args[0])));
+        } else if (args.length == 0) {
+            var scenarios = new Scenarios(new URI("http://localhost:8080"));
+            scenarios.results().forEach(System.out::println);
+        } else {
+            System.err.println("usage: java-loom [<scenario 1-12> <base url>]");
+            System.exit(2);
+        }
     }
 
 }

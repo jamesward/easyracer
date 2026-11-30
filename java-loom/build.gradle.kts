@@ -8,16 +8,9 @@ java {
     }
 }
 
-dependencies {
-    testImplementation("org.junit.jupiter:junit-jupiter:6.1.3")
-    testImplementation("org.testcontainers:testcontainers:2.0.5")
-    testImplementation("org.testcontainers:testcontainers-junit-jupiter:2.0.5")
-    testRuntimeOnly("org.junit.platform:junit-platform-launcher:6.1.3")
-    testRuntimeOnly("org.slf4j:slf4j-simple:2.0.20")
-}
-
 application {
     mainClass.set("Main")
+    applicationDefaultJvmArgs = listOf("--enable-preview")
 }
 
 tasks.withType<JavaCompile> {
@@ -26,16 +19,4 @@ tasks.withType<JavaCompile> {
 
 tasks.withType<JavaExec> {
     jvmArgs("--enable-preview")
-}
-
-tasks.withType<Test>().configureEach {
-    useJUnitPlatform()
-    jvmArgs("--enable-preview")
-
-    testLogging {
-        showStandardStreams = true
-        showExceptions = true
-        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
-        events(org.gradle.api.tasks.testing.logging.TestLogEvent.STARTED, org.gradle.api.tasks.testing.logging.TestLogEvent.PASSED, org.gradle.api.tasks.testing.logging.TestLogEvent.SKIPPED, org.gradle.api.tasks.testing.logging.TestLogEvent.FAILED)
-    }
 }

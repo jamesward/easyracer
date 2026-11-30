@@ -6,10 +6,12 @@
     paths:
     - scala-zio/**
     - .github/workflows/scala-zio.yaml
+    - .github/scripts/verify.sh
   pull_request:
     paths:
     - scala-zio/**
     - .github/workflows/scala-zio.yaml
+    - .github/scripts/verify.sh
   workflow_run:
     workflows:
     - scenario-server
@@ -27,8 +29,10 @@ jobs:
         java-version: '21'
         cache: sbt
     - uses: sbt/setup-sbt@v1
-    - run: sbt test
-      working-directory: ./scala-zio
+    - name: Build
+      run: sbt stage
+    - name: Verify scenarios
+      run: ../.github/scripts/verify.sh universal/stage/bin/scala-zio
     defaults:
       run:
         working-directory: scala-zio

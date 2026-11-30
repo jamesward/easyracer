@@ -6,7 +6,18 @@ import "package://pkg.pkl-lang.org/github.com/jamesward/pklgha/pklgha@0.0.28#/Gi
 
 class Run {
   `runs-on`: String?
+
+  /// Without `build` and `run`, the steps test the client themselves.
+  /// With them, the steps only set up the toolchain, and the scenarios are verified by `.github/scripts/verify.sh`.
   steps: Listing<GitHubAction.Step>
+
+  /// Builds the client, in the client's directory
+  build: String?
+
+  /// Runs one scenario, in the client's directory.
+  /// It's called with the scenario number and the scenario server's base URL,
+  /// and must print the scenario's result as the last line of its output.
+  run: String?
 }
 
 clients = new Mapping<String, Run> {
@@ -73,7 +84,17 @@ clients = new Mapping<String, Run> {
   }
 
   ["go-stdlib"] = new {
-    steps = GitHubAction.Go.testSteps(null, "go-stdlib/go.mod")
+    steps {
+      GitHubAction.stepCheckout
+      new {
+        uses = "actions/setup-go@v5"
+        with {
+          ["go-version-file"] = "go-stdlib/go.mod"
+        }
+      }
+    }
+    build = "go build -o easyracer ."
+    run = "./easyracer"
   }
 
   ["haskell-async"] = new {
@@ -152,7 +173,15 @@ clients = new Mapping<String, Run> {
   }
 
   ["java-loom"] = new {
-    steps = GitHubAction.Java.gradleTestSteps(null, "java-loom")
+    steps {
+      GitHubAction.stepCheckout
+      GitHubAction.Java.setupJava(null, "25", "gradle")
+      new {
+        uses = "gradle/actions/setup-gradle@v5"
+      }
+    }
+    build = "./gradlew installDist"
+    run = "build/install/java-loom/bin/java-loom"
   }
 
   ["java-jox"] = new {
@@ -271,7 +300,15 @@ clients = new Mapping<String, Run> {
   }
 
   ["scala-zio"] = new {
-    steps = GitHubAction.Scala.sbtTestSteps(null, "./scala-zio", null)
+    steps {
+      GitHubAction.stepCheckout
+      GitHubAction.Java.setupJava(null, null, "sbt")
+      new {
+        uses = "sbt/setup-sbt@v1"
+      }
+    }
+    build = "sbt stage"
+    run = "universal/stage/bin/scala-zio"
   }
 
   local swiftSteps = new Listing<GitHubAction.Step> {
@@ -347,12 +384,14 @@ function workflow(client: String, s: Run): GitHubAction = new GitHubAction {
       paths {
         "\(client)/**"
         ".github/workflows/\(client).yaml"
+        when (s.run != null) { ".github/scripts/verify.sh" }
       }
     }
     pull_request {
       paths {
         "\(client)/**"
         ".github/workflows/\(client).yaml"
+        when (s.run != null) { ".github/scripts/verify.sh" }
       }
     }
   }
@@ -361,7 +400,21 @@ function workflow(client: String, s: Run): GitHubAction = new GitHubAction {
     ["test"] = new {
       `runs-on` = s.`runs-on` ?? "ubuntu-24.04"
       `if` = "${{ github.event.workflow_run == null || github.event.workflow_run.conclusion == 'success' }}"
-      steps = s.steps
+      steps {
+        ...s.steps
+        when (s.build != null) {
+          new {
+            name = "Build"
+            run = s.build
+          }
+        }
+        when (s.run != null) {
+          new {
+            name = "Verify scenarios"
+            run = "../.github/scripts/verify.sh \(s.run)"
+          }
+        }
+      }
       defaults {
         run {
           `working-directory` = client

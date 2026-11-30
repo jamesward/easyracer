@@ -3,12 +3,22 @@ Pure Go
 
 Go implementation that uses only Go primitives and the standard library.
 
-Run the tests (using a Testcontainers scenario server):
+Build:
 ```
-go test ./...
+go build -o easyracer .
 ```
 
-Run against a manually started scenario server:
+Run all scenarios against a manually started scenario server on `localhost:8080`:
 ```
-go run main.go
+./easyracer
+```
+
+Run one scenario:
+```
+./easyracer 4 http://localhost:8080
+```
+
+Verify all scenarios against a scenario server started with a random seed:
+```
+../.github/scripts/verify.sh ./easyracer
 ```

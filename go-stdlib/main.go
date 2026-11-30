@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -268,9 +271,15 @@ func scenario9(scenarioURL func(int) string) string {
 		go httpTextToChannel()
 	}
 
+	// the number of successful responses varies, so collect them until all requests are done
+	go func() {
+		wg.Wait()
+		close(result)
+	}()
+
 	text := ""
-	for i := 1; i <= 5; i++ {
-		text += <-result
+	for part := range result {
+		text += part
 	}
 	return text
 }
@@ -377,15 +386,142 @@ func scenario11(scenarioURL func(int) string) string {
 	return <-result
 }
 
-var scenarios = []func(func(int) string) string{
-	scenario1, scenario2, scenario3, scenario4, scenario5, scenario6, scenario7, scenario8, scenario9, scenario10, scenario11,
+func scenario12(scenarioURL func(int) string) string {
+	url := scenarioURL(12)
+	id := uuid.New().String()
+	result := make(chan string)
+	var wg sync.WaitGroup
+	ctx, cancel := context.WithCancel(context.Background())
+
+	// when the event stream racer stops, it checks that it stopped promptly; the check's response is the scenario result
+	var checked string
+	check := func() {
+		// the racer's context is cancelled when it loses, so check with a context that isn't
+		req, newReqErr := http.NewRequestWithContext(context.WithoutCancel(ctx), "GET", fmt.Sprintf("%s?check=%s", url, id), nil)
+		if newReqErr != nil {
+			checked = newReqErr.Error()
+			return
+		}
+		resp, reqErr := http.DefaultClient.Do(req)
+		if reqErr != nil {
+			checked = reqErr.Error()
+			return
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		checked = string(body)
+	}
+
+	events := func() (string, error) {
+		defer check()
+
+		lastEventID := ""
+		retry := 3 * time.Second
+		for {
+			req, newReqErr := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("%s?events=%s", url, id), nil)
+			if newReqErr != nil {
+				return "", newReqErr
+			}
+			req.Header.Set("Accept", "text/event-stream")
+			if lastEventID != "" {
+				req.Header.Set("Last-Event-ID", lastEventID)
+			}
+
+			resp, reqErr := http.DefaultClient.Do(req)
+			if reqErr != nil {
+				return "", reqErr
+			}
+			if resp.StatusCode != http.StatusOK {
+				_ = resp.Body.Close()
+				return "", errors.New("non-200 HTTP response")
+			}
+
+			data := ""
+			scanner := bufio.NewScanner(resp.Body)
+			for scanner.Scan() {
+				line := scanner.Text()
+				switch {
+				case line == "":
+					if data == "right" {
+						_ = resp.Body.Close()
+						return data, nil
+					}
+					data = ""
+				case strings.HasPrefix(line, "id:"):
+					lastEventID = strings.TrimSpace(line[len("id:"):])
+				case strings.HasPrefix(line, "data:"):
+					data += strings.TrimSpace(line[len("data:"):])
+				case strings.HasPrefix(line, "retry:"):
+					if ms, err := strconv.Atoi(strings.TrimSpace(line[len("retry:"):])); err == nil {
+						retry = time.Duration(ms) * time.Millisecond
+					}
+				}
+			}
+			_ = resp.Body.Close()
+			if scanErr := scanner.Err(); scanErr != nil {
+				return "", scanErr
+			}
+
+			// the stream was closed, so wait the retry delay and then reconnect,
+			// unless the race is over (time.Sleep would not notice the cancellation)
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(retry):
+			}
+		}
+	}
+
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		text, err := events()
+		if err == nil {
+			result <- text
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		text, err := httpText(fmt.Sprintf("%s?%s", url, id), ctx)
+		if err == nil {
+			result <- text
+		}
+	}()
+
+	<-result
+	cancel()
+	wg.Wait()
+
+	return checked
 }
 
+var scenarios = []func(func(int) string) string{
+	scenario1, scenario2, scenario3, scenario4, scenario5, scenario6, scenario7, scenario8, scenario9, scenario10, scenario11, scenario12,
+}
+
+// With no arguments, runs all scenarios against http://localhost:8080
+// With a scenario number and a base URL, runs that scenario and prints its result
 func main() {
-	scenarioURL := func(scenario int) string {
-		return fmt.Sprintf("http://localhost:8080/%d", scenario)
+	baseURL := "http://localhost:8080"
+	toRun := scenarios
+
+	if len(os.Args) == 3 {
+		num, err := strconv.Atoi(os.Args[1])
+		if err != nil || num < 1 || num > len(scenarios) {
+			fmt.Fprintf(os.Stderr, "usage: %s [<scenario 1-%d> <base url>]\n", os.Args[0], len(scenarios))
+			os.Exit(2)
+		}
+		baseURL = strings.TrimSuffix(os.Args[2], "/")
+		toRun = scenarios[num-1 : num]
+	} else if len(os.Args) != 1 {
+		fmt.Fprintf(os.Stderr, "usage: %s [<scenario 1-%d> <base url>]\n", os.Args[0], len(scenarios))
+		os.Exit(2)
 	}
-	for _, scenario := range scenarios {
+
+	scenarioURL := func(scenario int) string {
+		return fmt.Sprintf("%s/%d", baseURL, scenario)
+	}
+	for _, scenario := range toRun {
 		fmt.Println(scenario(scenarioURL))
 	}
 }
