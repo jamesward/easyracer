@@ -327,6 +327,175 @@ object EasyRacerServer extends ZIOAppDefault:
     .onExit: _ =>
       session.remove()
 
+  /*
+  Race an SSE client that reconnects with a plain request.
+  The event stream drops a random number of times, each time with a random retry delay and random event ids.
+  After the last drop, while the SSE client is waiting to reconnect, the plain request wins.
+  When the SSE client stops, it makes a check request, which is right only if the SSE client stopped promptly
+  after the winner responded, i.e. its reconnect wait was cancelled instead of running out.
+  The check response is the scenario's result, so a client must wait for the loser to stop before it has a result.
+  */
+  case class Scenario12Data(
+    connections: Int = 0,
+    streamOpen: Boolean = false,
+    lastEventId: Option[String] = None,
+    lastClose: Option[Instant] = None,
+    lastRetry: Duration = Duration.Zero,
+    plainSeen: Boolean = false,
+    failure: Option[String] = None,
+  )
+
+  case class Scenario12Session(
+    drops: Int,
+    plainArrived: Promise[Nothing, Unit],
+    finalClosed: Promise[Nothing, Unit],
+    winnerSent: Promise[Nothing, Instant],
+    data: Ref[Scenario12Data],
+  )
+
+  private val scenario12RetryTolerance = 100.millis
+  private val scenario12CheckWithin = 500.millis
+
+  def scenario12(sessions: ConcurrentMap[String, Scenario12Session])(request: Request): ZIO[Any, Nothing, Response] =
+    def badRequest(message: String): Response =
+      Response(Status.BadRequest, body = Body.fromString(message))
+
+    def getOrCreate(id: String): ZIO[Any, Nothing, Scenario12Session] =
+      defer:
+        val fresh = Scenario12Session(
+          Random.nextIntBetween(2, 4).run,
+          Promise.make[Nothing, Unit].run,
+          Promise.make[Nothing, Unit].run,
+          Promise.make[Nothing, Instant].run,
+          Ref.make(Scenario12Data()).run,
+        )
+        sessions.putIfAbsent(id, fresh).run.getOrElse(fresh)
+
+    def fail(session: Scenario12Session, message: String): ZIO[Any, Nothing, Response] =
+      ZIO.log(message) *>
+        session.data.update(d => d.copy(failure = d.failure.orElse(Some(message)))).as(badRequest(message))
+
+    def validateConnection(now: Instant, accepts: Boolean, lastEventId: Option[String])(d: Scenario12Data): Option[String] =
+      if !accepts then
+        Some("The Accept header must include text/event-stream")
+      else if d.streamOpen then
+        Some("Only one event stream connection is allowed at a time")
+      else if d.connections == 0 then
+        None
+      else if lastEventId != d.lastEventId then
+        Some(s"Last-Event-ID was ${lastEventId.getOrElse("missing")}, expected ${d.lastEventId.getOrElse("none")}")
+      else if d.lastClose.exists(closed => now.isBefore(closed.plus(d.lastRetry.minus(scenario12RetryTolerance)))) then
+        Some(s"Reconnected before the retry delay of ${d.lastRetry.toMillis}ms")
+      else
+        None
+
+    def events(session: Scenario12Session): ZIO[Any, Nothing, Response] =
+      defer:
+        val now = Clock.instant.run
+        if session.winnerSent.isDone.run then
+          fail(session, "The event stream reconnected after the race was over").run
+        else
+          val accepts = request.rawHeader("Accept").exists(_.contains("text/event-stream"))
+          val lastEventId = request.rawHeader("Last-Event-ID")
+          val validation = session.data.modify: d =>
+            validateConnection(now, accepts, lastEventId)(d) match
+              case Some(error) => (Left(error), d)
+              case None => (Right(d.connections), d.copy(connections = d.connections + 1, streamOpen = true))
+          .run
+
+          validation match
+            case Left(error) =>
+              fail(session, error).run
+            case Right(connectionNum) =>
+              // the first stream only starts once the other racer is in flight
+              val plainInFlight =
+                if connectionNum == 0 then session.plainArrived.await.timeout(10.seconds).map(_.isDefined).run
+                else true
+
+              if !plainInFlight then
+                session.data.update(_.copy(streamOpen = false)).run
+                fail(session, "The other racer did not start").run
+              else
+                val retry = Random.nextIntBetween(1000, 2001).run.millis
+                val ids = ZIO.collectAll(Chunk.fill(3)(Random.nextUUID.map(_.toString))).run
+                ZIO.log(s"Event stream connection ${connectionNum + 1} of ${session.drops}, retry = ${retry.toMillis}ms").run
+                Response(
+                  Status.Ok,
+                  Headers(Header.ContentType(MediaType.text.`event-stream`), Header.CacheControl.NoCache),
+                  Body.fromCharSequenceStreamChunked(eventStream(session, ids, retry)),
+                )
+
+    def eventStream(session: Scenario12Session, ids: Chunk[String], retry: Duration): zio.stream.ZStream[Any, Throwable, CharSequence] =
+      val sendEvents = zio.stream.ZStream.fromChunk(ids.zipWithIndex).mapZIO: (id, index) =>
+        val retryField = if index == 0 then s"retry: ${retry.toMillis}\n" else ""
+        ZIO.sleep(100.millis).as(s"${retryField}id: $id\ndata: not yet\n\n")
+
+      val closeStream = zio.stream.ZStream.fromZIO:
+        defer:
+          val closedAt = Clock.instant.run
+          val connections = session.data.modify: d =>
+            (d.connections, d.copy(streamOpen = false, lastEventId = ids.lastOption, lastClose = Some(closedAt), lastRetry = retry))
+          .run
+          if connections >= session.drops then session.finalClosed.succeed(()).unit.run
+      .drain
+
+      (sendEvents ++ closeStream).ensuring(session.data.update(_.copy(streamOpen = false)))
+
+    def plain(session: Scenario12Session): ZIO[Any, Nothing, Response] =
+      defer:
+        val isFirst = session.data.modify(d => (!d.plainSeen, d.copy(plainSeen = true))).run
+        if !isFirst then
+          fail(session, "Only one plain request is allowed").run
+        else
+          session.plainArrived.succeed(()).run
+          val streamDone = session.finalClosed.await.timeout(30.seconds).run
+          if streamDone.isEmpty then
+            wrong
+          else
+            // the event stream client is now waiting to reconnect
+            ZIO.sleep(300.millis).run
+            val failed = session.data.get.run.failure.isDefined
+            if failed then
+              wrong
+            else
+              val winnerAt = Clock.instant.run
+              session.winnerSent.succeed(winnerAt).run
+              Response.text("right")
+
+    def check(id: String): ZIO[Any, Nothing, Response] =
+      sessions.remove(id).flatMap:
+        case None =>
+          ZIO.succeed(Response(Status.NotFound, body = Body.fromString("Unknown id")))
+        case Some(session) =>
+          defer:
+            val checkedAt = Clock.instant.run
+            val maybeWinnerAt = session.winnerSent.poll.flatMap(ZIO.foreach(_)(identity)).run
+            if maybeWinnerAt.isEmpty then
+              fail(session, "The event stream racer stopped before the race was over").run
+            else
+              val stoppedIn = Duration.fromInterval(maybeWinnerAt.get, checkedAt)
+              ZIO.log(s"The event stream racer stopped ${stoppedIn.toMillis}ms after the winner responded").run
+              if stoppedIn > scenario12CheckWithin then
+                fail(session, s"The event stream racer stopped ${stoppedIn.toMillis}ms after the winner responded, so it was not cancelled promptly").run
+              else
+                ZIO.unit.run
+              val failure = session.data.get.run.failure
+              failure.fold(Response.text("right"))(badRequest)
+
+    request.url.queryParam("events") match
+      case Some(id) if id.nonEmpty =>
+        getOrCreate(id).flatMap(events)
+      case _ =>
+        request.url.queryParam("check") match
+          case Some(id) if id.nonEmpty =>
+            check(id)
+          case _ =>
+            request.url.queryParams.map.keys.headOption.filterNot(_.isEmpty) match
+              case Some(id) =>
+                getOrCreate(id).flatMap(plain)
+              case None =>
+                ZIO.succeed(badRequest("You need to specify a query parameter"))
+
   def app(scenarios: Seq[Request => ZIO[Any, Nothing, Response]]): Routes[Any, Nothing] =
     val index = Routes:
       Method.GET / "" ->
@@ -378,6 +547,7 @@ object EasyRacerServer extends ZIOAppDefault:
           scenario9(Session.make().run),
           scenario10(ConcurrentMap.empty.run),
           scenario11(Session.make().run),
+          scenario12(ConcurrentMap.empty.run),
         )
 
     val server =
