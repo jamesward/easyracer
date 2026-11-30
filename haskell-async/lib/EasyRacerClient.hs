@@ -24,7 +24,7 @@ import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
 import Control.Concurrent.Async
 import Control.Concurrent.MVar
-import Control.Exception (Exception, IOException, SomeException, bracket, bracket_, catch, evaluate, finally, throwIO, try)
+import Control.Exception (Exception, IOException, SomeException, bracket, bracketOnError, bracket_, catch, evaluate, finally, handle, throwIO, try)
 import Control.Monad (when)
 import Crypto.Hash.SHA512 qualified as SHA512
 import Data.ByteString qualified as SBS
@@ -240,9 +240,13 @@ scenario14 url = do
       getClosing u = do
         let uri = fromJust (parseURI u)
             auth = fromJust (uriAuthority uri)
-        addr : _ <- getAddrInfo (Just defaultHints {addrSocketType = Stream}) (Just (uriRegName auth)) (Just (drop 1 (uriPort auth)))
-        bracket (openSocket addr) Socket.close $ \sock -> do
-          connect sock (addrAddress addr)
+        addrs <- getAddrInfo (Just defaultHints {addrSocketType = Stream}) (Just (uriRegName auth)) (Just (drop 1 (uriPort auth)))
+        -- try each address in turn: `localhost` can resolve to ::1 first while the server only listens on 127.0.0.1
+        let connectTo [] = ioError (userError ("could not connect to " <> u))
+            connectTo (addr : rest) =
+              handle @IOException (const (connectTo rest)) $
+                bracketOnError (openSocket addr) Socket.close $ \sock -> sock <$ connect sock (addrAddress addr)
+        bracket (connectTo addrs) Socket.close $ \sock ->
           Stream.simpleHTTP_ sock $
             normalizeRequest defaultNormalizeRequestOptions {normDoClose = True} (mkRequest GET uri)
 
@@ -276,9 +280,13 @@ scenario15 url = do
       getClosing u = do
         let uri = fromJust (parseURI u)
             auth = fromJust (uriAuthority uri)
-        addr : _ <- getAddrInfo (Just defaultHints {addrSocketType = Stream}) (Just (uriRegName auth)) (Just (drop 1 (uriPort auth)))
-        bracket (openSocket addr) Socket.close $ \sock -> do
-          connect sock (addrAddress addr)
+        addrs <- getAddrInfo (Just defaultHints {addrSocketType = Stream}) (Just (uriRegName auth)) (Just (drop 1 (uriPort auth)))
+        -- try each address in turn: `localhost` can resolve to ::1 first while the server only listens on 127.0.0.1
+        let connectTo [] = ioError (userError ("could not connect to " <> u))
+            connectTo (addr : rest) =
+              handle @IOException (const (connectTo rest)) $
+                bracketOnError (openSocket addr) Socket.close $ \sock -> sock <$ connect sock (addrAddress addr)
+        bracket (connectTo addrs) Socket.close $ \sock ->
           Stream.simpleHTTP_ sock $
             normalizeRequest defaultNormalizeRequestOptions {normDoClose = True} (mkRequest GET uri)
 
