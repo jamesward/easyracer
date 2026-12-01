@@ -185,7 +185,7 @@ object EasyRacerClient extends ZIOAppDefault:
       // the first failure interrupts the other requests and waits for them to stop
       val t0 = java.lang.System.nanoTime()
       val ms = () => (java.lang.System.nanoTime() - t0) / 1000000
-      val timed = req.tapBoth(e => ZIO.succeed(java.lang.System.err.println(s"scenario 15: request failed at ${ms()}ms: $e")), _ => ZIO.unit)
+      val timed = (ZIO.succeed(java.lang.System.err.println(s"scenario 15: request starting at ${ms()}ms")) *> req).tapBoth(e => ZIO.succeed(java.lang.System.err.println(s"scenario 15: request failed at ${ms()}ms: $e")), _ => ZIO.unit)
         .onInterrupt(ZIO.succeed(java.lang.System.err.println(s"scenario 15: request interrupted at ${ms()}ms")))
       ZIO.collectAllParDiscard(List.fill(5)(timed)).ignore.run
       ZIO.succeed(java.lang.System.err.println(s"scenario 15: group done at ${ms()}ms (JVM: ${java.lang.management.ManagementFactory.getRuntimeMXBean.getInputArguments}, cores ${java.lang.Runtime.getRuntime.availableProcessors})")).run
