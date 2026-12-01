@@ -1,7 +1,6 @@
 import Combine
 import DockerClientSwift
 import Logging
-import Synchronization
 import XCTest
 @testable import EasyRacer
 
@@ -19,15 +18,18 @@ final class EasyRacerTests: XCTestCase {
         let randomPort = portBindings[0].hostPort
         let baseURL = URL(string: "http://localhost:\(randomPort)")!
         // Wait for scenario server to start handling HTTP requests
-        let serverStarted = Atomic(false)
+        // A class, not a Synchronization.Atomic: an Atomic can't be captured by an escaping closure. The semaphore
+        // orders the closure's write before the read.
+        final class Flag: @unchecked Sendable { var value = false }
+        let serverStarted = Flag()
         while true {
             let connectionAttempted: DispatchSemaphore = DispatchSemaphore(value: 0)
             URLSession.shared.dataTask(with: baseURL) { _, _, error in
-                serverStarted.store(error == nil, ordering: .relaxed)
+                serverStarted.value = error == nil
                 connectionAttempted.signal()
             }.resume()
             connectionAttempted.wait()
-            if serverStarted.load(ordering: .relaxed) {
+            if serverStarted.value {
                 break
             } else {
                 Thread.sleep(forTimeInterval: 0.01) // 10ms
