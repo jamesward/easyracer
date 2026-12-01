@@ -43,6 +43,8 @@ final case class RunReport(
     summaries:      List[ArmSummary],
     integrity:      List[SampleIntegrity],
     samples:        List[WorkspaceSampleResult],
+    // The CPUs workspaces were pinned to (--cpuset-cpus, see Cpus), if any. Reports from before pinning have none.
+    cpus:           Option[String] = None,
 ) derives Schema
 
 object Report:
@@ -92,17 +94,40 @@ object Report:
   // The README's "Agent Experience" cell needs this many samples per arm.
   val minSamplesForReadme = 5
 
-  // One line of a client's Agent Experience cell: its arm's results.
-  def agentExperienceLine(s: ArmSummary): String =
-    val basis = if s.passed > 0 then "" else " (failed)"
-    s"${s.variant}: ${s.passed}/${s.samples} passed, ${fmtDuration(s.medianWallMs)}$basis, " +
-      s"${fmtTokens(s.medianInput)} in / ${fmtTokens(s.medianOutput)} out, ${s.medianTurns.round} turns, " +
-      s"complexity ${opt(s.medianJudge, d => String.format(Locale.ROOT, "%.1f", d))} (scc ${opt(s.medianScc)}), ${opt(s.medianLoc)} LOC"
+  // One arm's part of a client's Agent Experience cell: the success count, then one line per measure with the
+  // median over the passing samples (all samples when none passed) and, when they differ, the range:
+  //   **basic**: 5/5 passed (min–max)<br>time 3m11s (2m47s–5m07s)<br>tokens in 191k (133k–439k)<br>...
+  def agentExperienceLines(arm: ArmSummary, samples: List[WorkspaceSampleResult], integrity: Map[String, SampleIntegrity]): String =
+    val xs    = samples.filter(_.arm == arm.arm)
+    val ok    = xs.filter(counted(_, integrity))
+    val basis = if ok.nonEmpty then ok else xs
+    def num(d: Double): String =
+      if d == math.rint(d) then String.format(Locale.ROOT, "%.0f", d) else String.format(Locale.ROOT, "%.1f", d)
+    def line(name: String, values: List[Double], fmt: Double => String): Option[String] =
+      Option.when(values.nonEmpty) {
+        val (lo, hi) = (values.min, values.max)
+        val range    = if fmt(lo) == fmt(hi) then "" else s" (${fmt(lo)}–${fmt(hi)})"
+        s"$name ${fmt(median(values))}$range"
+      }
+    def measured(name: String) = basis.flatMap(_.measurement(name)).filter(_ >= 0)
+    val failed = if ok.isEmpty then " (none passed: medians are over failed samples)" else ""
+    // "(min–max)" says what the parenthesized ranges on the following lines are.
+    (s"**${arm.variant}**: ${ok.size}/${xs.size} passed (min–max)$failed" :: List(
+      line("time", basis.map(_.totals.wallMs.toDouble), d => fmtDuration(d)),
+      line("tokens in", basis.map(_.totals.inputTokens.toDouble), fmtTokens),
+      line("tokens out", basis.map(_.totals.outputTokens.toDouble), fmtTokens),
+      line("turns", basis.map(_.totals.turns.toDouble), d => String.format(Locale.ROOT, "%.0f", d)),
+      line("complexity (judge)", measured("complexity.judge"), num),
+      line("complexity (scc)", measured("complexity.scc"), d => String.format(Locale.ROOT, "%.0f", d)),
+      line("LOC", measured("loc"), d => String.format(Locale.ROOT, "%.0f", d)),
+    ).flatten).mkString("<br>")
 
-  // Agent Experience cells by client: one line per arm with at least `minSamplesForReadme` samples, basic first.
-  def agentExperience(summaries: List[ArmSummary]): Map[String, String] =
-    summaries.filter(_.samples >= minSamplesForReadme).groupBy(_.client).view.mapValues { xs =>
-      xs.sortBy(x => Variant.values.indexWhere(_.id == x.variant)).map(agentExperienceLine).mkString("<br>")
+  // Agent Experience cells by client: each arm with at least `minSamplesForReadme` samples, basic first.
+  def agentExperience(r: RunReport): Map[String, String] =
+    val integrity = r.integrity.map(i => i.sample -> i).toMap
+    r.summaries.filter(_.samples >= minSamplesForReadme).groupBy(_.client).view.mapValues { xs =>
+      xs.sortBy(x => Variant.values.indexWhere(_.id == x.variant))
+        .map(agentExperienceLines(_, r.samples, integrity)).mkString("<br><br>")
     }.toMap
 
   // The README with each client's Agent Experience cell replaced (the last column of its row in the client table).
@@ -143,6 +168,7 @@ object Report:
        |
        |Started ${r.startedAt}. Agent: Claude Code, model `${r.model}`, running inside each arm's container. Graders
        |(legitimacy review, complexity score; not counted): ${r.graders}. Scenario server image: `${r.scenarioImage}`.
+       |Workspaces pinned to CPUs: ${r.cpus.getOrElse("not pinned")}.
        |
        |Time is wall time of the agent's runs (including every dependency download and cold compile it triggered),
        |summed over attempts; verification time is excluded. Tokens are input (including cache reads and writes) plus

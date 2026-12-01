@@ -6,8 +6,8 @@ import zio.*
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Paths}
 
-// Writes a run's results into the README's "Agent Experience" column, one line per arm (basic, pro) with success
-// count, time, tokens in / out, turns, complexity and lines of code. Only arms with at least
+// Writes a run's results into the README's "Agent Experience" column, per arm (basic, pro): the success count, and
+// the median and range of time, tokens in / out, turns, complexity (judge and scc) and lines of code. Only arms with at least
 // Report.minSamplesForReadme samples are written; combine smaller runs with MergeReports first.
 //   ./sbta "runMain doeslangmatter.UpdateReadme <report.json>"     (-Deval.repo=.. for another checkout)
 object UpdateReadme extends ZIOAppDefault:
@@ -18,7 +18,7 @@ object UpdateReadme extends ZIOAppDefault:
       repo    <- System.property("eval.repo").map(r => Paths.get(r.filter(_.nonEmpty).getOrElse("..")).toAbsolutePath.normalize)
       json    <- ZIO.attemptBlocking(Files.readString(Paths.get(file), StandardCharsets.UTF_8))
       report  <- ZIO.fromEither(EvalCodecs.decode[RunReport](json)).mapError(e => RuntimeException(s"$file: $e"))
-      cells    = Report.agentExperience(report.summaries)
+      cells    = Report.agentExperience(report)
       skipped  = report.summaries.filter(_.samples < Report.minSamplesForReadme)
       _       <- ZIO.foreachDiscard(skipped)(s =>
                    Console.printLine(s"skipped ${s.arm}: ${s.samples} samples, fewer than ${Report.minSamplesForReadme}"))

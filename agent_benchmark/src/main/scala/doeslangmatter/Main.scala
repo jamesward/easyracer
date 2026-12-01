@@ -113,6 +113,8 @@ object Main extends ZIOAppDefault:
         repo       <- prop("repo").map(r => Paths.get(r.getOrElse("..")).toAbsolutePath.normalize)
         clientsArg <- prop("clients").map(_.map(_.split(",").map(_.trim).filter(_.nonEmpty).toSet))
         variantArg <- prop("variants").map(_.map(_.split(",").map(_.trim).filter(_.nonEmpty).toSet))
+        // CPUs every workspace is pinned to (a cpuset list like "8-15"), or "none"; see Cpus.
+        cpus       <- prop("cpus").map(_.filter(_.nonEmpty).fold(Cpus.default)(c => Option.when(c != "none")(c)))
         outRoot    <- prop("out").map(o => Paths.get(o.getOrElse("results")).toAbsolutePath)
         stamp       = startedAt.format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
         outDir      = outRoot.resolve(stamp)
@@ -139,6 +141,8 @@ object Main extends ZIOAppDefault:
         seed        = creds
         _          <- isolateJudgeConfig(creds)
         _          <- checkWorkspaceAuth(docker, images.values.head, seed)
+        _          <- ZIO.foreachDiscard(cpus)(docker.checkCpuset(images.values.head, _))
+        _          <- ZIO.logInfo(s"workspaces pinned to CPUs ${cpus.getOrElse("(not pinned)")}")
         grader     <- graders(judgeModel, task)
 
         agent = ClaudeCliAgentLoop(
@@ -155,7 +159,7 @@ object Main extends ZIOAppDefault:
         sampleStart <- Ref.make(0L)
         wsArms = arms.map(a => WorkspaceArm(a.evalArm(task), WorkspaceSpec(seedFiles = seed, image = Some(images(a.client)))))
         // Each workspace image differs, so the sandbox's default image is unused.
-        sandbox = docker.sandbox(images.values.head)
+        sandbox = docker.sandbox(images.values.head, cpus)
         before <- Ref.make(Set.empty[String])
         observer = new WorkspaceObserver:
                      override def sampleStarted(arm: EvalArm, modelId: String, sample: Int): UIO[Unit] =
@@ -185,7 +189,7 @@ object Main extends ZIOAppDefault:
         report = RunReport(
                    startedAt.atZone(ZoneId.systemDefault()).toString, model, grader.name, scenarioImg,
                    s"the clients in github.com/jamesward/easyracer@$repoCommit",
-                   images, Report.summarize(arms, results, integrity), integrity, results,
+                   images, Report.summarize(arms, results, integrity), integrity, results, cpus,
                  )
         _  <- writeJson(outDir.resolve("report.json"), EvalCodecs.encode(report))
         md  = Report.markdown(report)

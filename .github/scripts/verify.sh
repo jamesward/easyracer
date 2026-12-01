@@ -148,6 +148,11 @@ for n in $scenarios; do
     echo "  --- stderr (last 20 lines)"
     tail -n 20 "$log_dir/$n.err" | sed 's/^/  /'
   fi
+
+  # Scenario 3 leaves up to 9,999 connections for the server to tear down, which can take it a few seconds on a small
+  # machine. A scenario started meanwhile gets slow responses: scenario 4's server then starts timing the timed-out
+  # request late and sees it cancelled too early. Let the server settle first.
+  if [ "$n" = 3 ]; then sleep 5; fi
 done
 
 rm -rf "$log_dir"

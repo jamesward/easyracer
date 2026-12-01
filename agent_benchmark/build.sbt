@@ -62,7 +62,7 @@ Compile / run / envVars += "CLAUDE_CONFIG_DIR" -> (baseDirectory.value / "target
 // SkillsJars: extract agent Skills with `./sbt extractSkillsJars`
 skillsJarsOutputDir := Some(file(".kiro/skills"))
 
-libraryDependencies += "com.jamesward" % "skills" % "0.0.28" % Skills
+libraryDependencies += "com.jamesward" % "skills" % "0.0.29" % Skills
 
 // `run` is the eval.
 Compile / run / mainClass := Some("doeslangmatter.Main")

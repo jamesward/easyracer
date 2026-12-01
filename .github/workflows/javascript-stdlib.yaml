@@ -6,10 +6,12 @@
     paths:
     - javascript-stdlib/**
     - .github/workflows/javascript-stdlib.yaml
+    - .github/scripts/verify.sh
   pull_request:
     paths:
     - javascript-stdlib/**
     - .github/workflows/javascript-stdlib.yaml
+    - .github/scripts/verify.sh
   workflow_run:
     workflows:
     - scenario-server
@@ -27,11 +29,8 @@ jobs:
     - uses: actions/setup-node@v6
       with:
         node-version-file: javascript-stdlib/package.json
-        cache: npm
-        cache-dependency-path: javascript-stdlib/package-lock.json
-    - run: |-
-        npm ci
-        npm test
+    - name: Verify scenarios
+      run: ../.github/scripts/verify.sh sh -c 'ulimit -n "$(ulimit -Hn)"; exec node main.js "$@"' sh
     defaults:
       run:
         working-directory: javascript-stdlib
