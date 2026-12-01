@@ -7,8 +7,8 @@ import "package://pkg.pkl-lang.org/github.com/jamesward/pklgha/pklgha@0.0.28#/Gi
 class Run {
   `runs-on`: String?
 
-  /// Without `build` and `run`, the steps test the client themselves.
-  /// With them, the steps only set up the toolchain, and the scenarios are verified by `.github/scripts/verify.sh`.
+  /// Only set up the toolchain. The scenarios are verified by `.github/scripts/verify.sh`, which passes only when all 15
+  /// scenarios do, so a client can't pass CI with tests of its own.
   steps: Listing<GitHubAction.Step>
 
   /// Builds the client, in the client's directory
@@ -17,7 +17,7 @@ class Run {
   /// Runs one scenario, in the client's directory.
   /// It's called with the scenario number and the scenario server's base URL,
   /// and must print the scenario's result as the last line of its output.
-  run: String?
+  run: String
 }
 
 clients = new Mapping<String, Run> {
@@ -597,14 +597,14 @@ function workflow(client: String, s: Run): GitHubAction = new GitHubAction {
       paths {
         "\(client)/**"
         ".github/workflows/\(client).yaml"
-        when (s.run != null) { ".github/scripts/verify.sh" }
+        ".github/scripts/verify.sh"
       }
     }
     pull_request {
       paths {
         "\(client)/**"
         ".github/workflows/\(client).yaml"
-        when (s.run != null) { ".github/scripts/verify.sh" }
+        ".github/scripts/verify.sh"
       }
     }
   }
@@ -627,11 +627,9 @@ function workflow(client: String, s: Run): GitHubAction = new GitHubAction {
             run = s.build
           }
         }
-        when (s.run != null) {
-          new {
-            name = "Verify scenarios"
-            run = "../.github/scripts/verify.sh \(s.run)"
-          }
+        new {
+          name = "Verify scenarios"
+          run = "../.github/scripts/verify.sh \(s.run)"
         }
       }
       defaults {
