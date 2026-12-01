@@ -146,6 +146,10 @@ updates:
 
   # Scala sbt projects
   - package-ecosystem: "sbt"
+    directory: "/agent_benchmark"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "sbt"
     directory: "/scala-ce3"
     schedule:
       interval: "weekly"
