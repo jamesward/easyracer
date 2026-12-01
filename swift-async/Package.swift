@@ -6,20 +6,12 @@ import PackageDescription
 let package = Package(
     name: "EasyRacer",
     platforms: [
-        .macOS(.v13)
+        .macOS(.v15) // TaskExecutor
     ],
-    dependencies: [
-        .package(url: "https://github.com/alexsteinerde/docker-client-swift.git", from: "0.1.2"),
+    products: [
+        .executable(name: "easyracer", targets: ["EasyRacer"])
     ],
     targets: [
-        .executableTarget(
-            name: "EasyRacer",
-            dependencies: []),
-        .testTarget(
-            name: "EasyRacerTests",
-            dependencies: [
-                "EasyRacer",
-                .product(name: "DockerClientSwift", package: "docker-client-swift")
-            ]),
+        .executableTarget(name: "EasyRacer")
     ]
 )

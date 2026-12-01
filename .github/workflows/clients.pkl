@@ -7,8 +7,8 @@ import "package://pkg.pkl-lang.org/github.com/jamesward/pklgha/pklgha@0.0.28#/Gi
 class Run {
   `runs-on`: String?
 
-  /// Without `build` and `run`, the steps test the client themselves.
-  /// With them, the steps only set up the toolchain, and the scenarios are verified by `.github/scripts/verify.sh`.
+  /// Only set up the toolchain. The scenarios are verified by `.github/scripts/verify.sh`, which passes only when all 15
+  /// scenarios do, so a client can't pass CI with tests of its own.
   steps: Listing<GitHubAction.Step>
 
   /// Builds the client, in the client's directory
@@ -17,13 +17,24 @@ class Run {
   /// Runs one scenario, in the client's directory.
   /// It's called with the scenario number and the scenario server's base URL,
   /// and must print the scenario's result as the last line of its output.
-  run: String?
+  run: String
 }
 
 clients = new Mapping<String, Run> {
   ["dotnet"] = new {
-    steps = GitHubAction.Dotnet.testSteps(null, "3.1.x", "./dotnet/EasyRacer.Tests")
+    steps {
+      GitHubAction.stepCheckout
+      new {
+        uses = "actions/setup-dotnet@v5"
+        with {
+          ["dotnet-version"] = "8.0.x"
+        }
+      }
+    }
+    build = "dotnet publish EasyRacer -c Release -o out"
+    run = "dotnet out/EasyRacer.dll"
   }
+
 
   ["elixir-async"] = new {
     steps {
@@ -122,9 +133,7 @@ clients = new Mapping<String, Run> {
 
   ["jruby-concurrent"] = new {
     steps {
-      new {
-        uses = "actions/checkout@v5"
-      }
+      GitHubAction.stepCheckout
       new {
         uses = "actions/setup-java@v5"
         with {
@@ -132,18 +141,17 @@ clients = new Mapping<String, Run> {
           ["java-version"] = "25"
         }
       }
-      // also installs the gems
       new {
         uses = "ruby/setup-ruby@v1"
         with {
-          ["ruby-version"] = "jruby"
-          ["bundler-cache"] = "true"
-          ["working-directory"] = "jruby-concurrent"
+          ["ruby-version"] = "jruby-10.1.3.0"
         }
       }
     }
+    build = "bundle config set --local path vendor/bundle && bundle install"
     run = "jruby src/main/ruby/main.rb"
   }
+
 
   ["java-rxjava"] = new {
     steps {
@@ -226,8 +234,18 @@ clients = new Mapping<String, Run> {
   }
 
   ["javascript-stdlib"] = new {
-    steps = GitHubAction.Node.testSteps(null, null, "javascript-stdlib/package-lock.json", "javascript-stdlib/package.json")
+    steps {
+      GitHubAction.stepCheckout
+      new {
+        uses = "actions/setup-node@v6"
+        with {
+          ["node-version-file"] = "javascript-stdlib/package.json"
+        }
+      }
+    }
+    run = #"sh -c 'ulimit -n "$(ulimit -Hn)"; exec node main.js "$@"' sh"#
   }
+
 
   ["kotlin-arrow"] = new {
     steps {
@@ -278,8 +296,21 @@ clients = new Mapping<String, Run> {
   }
 
   ["ocaml-cohttp-eio"] = new {
-    steps = GitHubAction.OCaml.testSteps(null, "5.1")
+    steps {
+      GitHubAction.stepCheckout
+      new {
+        name = "Set-up OCaml 5.1"
+        uses = "ocaml/setup-ocaml@v3"
+        with {
+          ["ocaml-compiler"] = "5.1"
+          ["dune-cache"] = "true"
+        }
+      }
+    }
+    build = "opam install . --deps-only -y && opam exec -- dune build"
+    run = "./_build/default/bin/main.exe"
   }
+
 
   ["ocaml-cohttp-lwt"] = new {
     steps = new {
@@ -288,24 +319,84 @@ clients = new Mapping<String, Run> {
         run = "sudo apt install libev4 libev-dev"
         `working-directory` = "./"
       }
-      ...GitHubAction.OCaml.testSteps(null, "5.1")
+      GitHubAction.stepCheckout
+      new {
+        name = "Set-up OCaml 5.1"
+        uses = "ocaml/setup-ocaml@v3"
+        with {
+          ["ocaml-compiler"] = "5.1"
+          ["dune-cache"] = "true"
+        }
+      }
     }
+    build = "opam install . --deps-only -y && opam exec -- dune build"
+    run = "./_build/default/bin/main.exe"
   }
 
   ["python-aiohttp"] = new {
-    steps = GitHubAction.Nix.runSteps("pytest")
+    steps {
+      GitHubAction.stepCheckout
+      new {
+        uses = "cachix/install-nix-action@v31"
+        with {
+          ["nix_path"] = "nixpkgs=channel:nixpkgs-unstable"
+          ["github_access_token"] = "${{ secrets.GITHUB_TOKEN }}"
+        }
+      }
+    }
+    // fetch the nix-shell dependencies before the scenarios' timeouts start
+    build = "nix-shell --run true"
+    run = #"sh -c 'ulimit -n 16000; exec nix-shell --run "python main.py $1 $2"' sh"#
   }
 
   ["python-aiohttp-taskgroup"] = new {
-    steps = GitHubAction.Nix.runSteps("pytest")
+    steps {
+      GitHubAction.stepCheckout
+      new {
+        uses = "cachix/install-nix-action@v31"
+        with {
+          ["nix_path"] = "nixpkgs=channel:nixpkgs-unstable"
+          ["github_access_token"] = "${{ secrets.GITHUB_TOKEN }}"
+        }
+      }
+    }
+    // fetch the nix-shell dependencies before the scenarios' timeouts start
+    build = "nix-shell --run true"
+    run = #"sh -c 'ulimit -n "$(ulimit -Hn)"; exec nix-shell --run "python main.py $1 $2"' sh"#
   }
 
+
   ["python-httpx-asyncio"] = new {
-    steps = GitHubAction.Python.testSteps(null, null)
+    steps {
+      GitHubAction.stepCheckout
+      new {
+        uses = "cachix/install-nix-action@v31"
+        with {
+          ["nix_path"] = "nixpkgs=channel:nixpkgs-unstable"
+          ["github_access_token"] = "${{ secrets.GITHUB_TOKEN }}"
+        }
+      }
+    }
+    // fetch the nix-shell dependencies before the scenarios' timeouts start
+    build = "nix-shell --run true"
+    // scenario 3: each of the 10,000 racers can have two sockets open while connecting (localhost's ::1 and 127.0.0.1)
+    run = #"sh -c 'ulimit -n "$(ulimit -Hn)"; exec nix-shell --run "python main.py $1 $2"' sh"#
   }
 
   ["python-httpx-trio"] = new {
-    steps = GitHubAction.Nix.runSteps("pytest")
+    steps {
+      GitHubAction.stepCheckout
+      new {
+        uses = "cachix/install-nix-action@v31"
+        with {
+          ["nix_path"] = "nixpkgs=channel:nixpkgs-unstable"
+          ["github_access_token"] = "${{ secrets.GITHUB_TOKEN }}"
+        }
+      }
+    }
+    // fetch the nix-shell dependencies before the scenarios' timeouts start
+    build = "nix-shell --run true"
+    run = #"sh -c 'ulimit -n 16000; exec nix-shell --run "python main.py $1 $2"' sh"#
   }
 
   ["python-rxpy"] = new {
@@ -332,11 +423,11 @@ clients = new Mapping<String, Run> {
       new {
         run = "rustup update"
       }
-      new {
-        run = "cargo test"
-      }
     }
+    build = "cargo build --release"
+    run = "./target/release/rust_futures"
   }
+
 
   ["rust-tokio"] = new {
     steps {
@@ -346,10 +437,9 @@ clients = new Mapping<String, Run> {
       new {
         run = "rustup update"
       }
-      new {
-        run = "cargo test"
-      }
     }
+    build = "cargo build --release"
+    run = "./target/release/rust_tokio"
   }
 
   ["scala-pekko"] = new {
@@ -360,7 +450,8 @@ clients = new Mapping<String, Run> {
         uses = "sbt/setup-sbt@v1"
       }
     }
-    build = "sbt stage"
+    // --server: run sbt in this process; the thin client sometimes gives up waiting for its background server on CI
+    build = "sbt --server stage"
     run = "universal/stage/bin/scala-pekko"
   }
 
@@ -372,7 +463,8 @@ clients = new Mapping<String, Run> {
         uses = "sbt/setup-sbt@v1"
       }
     }
-    build = "sbt stage"
+    // --server: run sbt in this process; the thin client sometimes gives up waiting for its background server on CI
+    build = "sbt --server stage"
     run = "universal/stage/bin/scala-ce3"
   }
 
@@ -384,7 +476,8 @@ clients = new Mapping<String, Run> {
         uses = "sbt/setup-sbt@v1"
       }
     }
-    build = "sbt stage"
+    // --server: run sbt in this process; the thin client sometimes gives up waiting for its background server on CI
+    build = "sbt --server stage"
     run = "universal/stage/bin/scala-gears"
   }
 
@@ -396,7 +489,8 @@ clients = new Mapping<String, Run> {
         uses = "sbt/setup-sbt@v1"
       }
     }
-    build = "sbt stage"
+    // --server: run sbt in this process; the thin client sometimes gives up waiting for its background server on CI
+    build = "sbt --server stage"
     run = "universal/stage/bin/scala-kyo"
   }
 
@@ -408,7 +502,8 @@ clients = new Mapping<String, Run> {
         uses = "sbt/setup-sbt@v1"
       }
     }
-    build = "sbt stage"
+    // --server: run sbt in this process; the thin client sometimes gives up waiting for its background server on CI
+    build = "sbt --server stage"
     run = "universal/stage/bin/scala-ox"
   }
 
@@ -420,7 +515,8 @@ clients = new Mapping<String, Run> {
         uses = "sbt/setup-sbt@v1"
       }
     }
-    build = "sbt stage"
+    // --server: run sbt in this process; the thin client sometimes gives up waiting for its background server on CI
+    build = "sbt --server stage"
     run = "universal/stage/bin/scala-soundness"
   }
 
@@ -432,48 +528,29 @@ clients = new Mapping<String, Run> {
         uses = "sbt/setup-sbt@v1"
       }
     }
-    build = "sbt stage"
+    // --server: run sbt in this process; the thin client sometimes gives up waiting for its background server on CI
+    build = "sbt --server stage"
     run = "universal/stage/bin/scala-zio"
   }
 
-  local swiftSteps = new Listing<GitHubAction.Step> {
-    new {
-      uses = "actions/checkout@v4"
-    }
-    new {
-      uses = "atomicjar/testcontainers-cloud-setup-action@v1"
-      with {
-        ["token"] = "${{ secrets.TC_CLOUD_TOKEN }}"
+  ["swift-async"] = new {
+    steps {
+      new {
+        uses = "actions/checkout@v4"
       }
     }
-    new {
-      name = "Set up Docker socket"
-      run = """
-        brew install socat
-        DOCKER_PORT=$(grep tc.host ~/.testcontainers.properties | cut -d: -f3)
-        sudo socat UNIX-LISTEN:/var/run/docker.sock,reuseaddr,fork TCP-CONNECT:127.0.0.1:$DOCKER_PORT &
-        sleep 2
-        sudo chmod a+rw /var/run/docker.sock
-        """
-    }
-    new {
-      name = "Select Xcode version"
-      run = "sudo xcode-select -s '/Applications/Xcode_16.3.app/Contents/Developer'"
-    }
-    new {
-      name = "Run scenarios"
-      run = "swift test --disable-swift-testing"
-    }
-  }
-
-  ["swift-async"] = new {
-    `runs-on` = "macos-15"
-    steps = swiftSteps
+    build = "swift build -c release"
+    run = ".build/release/easyracer"
   }
 
   ["swift-combine"] = new {
-    `runs-on` = "macos-15"
-    steps = swiftSteps
+    steps {
+      new {
+        uses = "actions/checkout@v4"
+      }
+    }
+    build = "swift build -c release"
+    run = ".build/release/easyracer"
   }
 
   ["swift-dispatch"] = new {
@@ -520,14 +597,14 @@ function workflow(client: String, s: Run): GitHubAction = new GitHubAction {
       paths {
         "\(client)/**"
         ".github/workflows/\(client).yaml"
-        when (s.run != null) { ".github/scripts/verify.sh" }
+        ".github/scripts/verify.sh"
       }
     }
     pull_request {
       paths {
         "\(client)/**"
         ".github/workflows/\(client).yaml"
-        when (s.run != null) { ".github/scripts/verify.sh" }
+        ".github/scripts/verify.sh"
       }
     }
   }
@@ -550,11 +627,9 @@ function workflow(client: String, s: Run): GitHubAction = new GitHubAction {
             run = s.build
           }
         }
-        when (s.run != null) {
-          new {
-            name = "Verify scenarios"
-            run = "../.github/scripts/verify.sh \(s.run)"
-          }
+        new {
+          name = "Verify scenarios"
+          run = "../.github/scripts/verify.sh \(s.run)"
         }
       }
       defaults {

@@ -6,10 +6,12 @@
     paths:
     - ocaml-cohttp-eio/**
     - .github/workflows/ocaml-cohttp-eio.yaml
+    - .github/scripts/verify.sh
   pull_request:
     paths:
     - ocaml-cohttp-eio/**
     - .github/workflows/ocaml-cohttp-eio.yaml
+    - .github/scripts/verify.sh
   workflow_run:
     workflows:
     - scenario-server
@@ -29,11 +31,10 @@ jobs:
       with:
         ocaml-compiler: '5.1'
         dune-cache: 'true'
-    - name: Run tests
-      run: |-
-        opam install . --deps-only --with-test
-        ulimit -n 16000
-        opam exec -- dune runtest --force
+    - name: Build
+      run: opam install . --deps-only -y && opam exec -- dune build
+    - name: Verify scenarios
+      run: ../.github/scripts/verify.sh ./_build/default/bin/main.exe
     defaults:
       run:
         working-directory: ocaml-cohttp-eio

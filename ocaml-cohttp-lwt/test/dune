@@ -1,3 +1,0 @@
-(test
- (name test_ocaml_lwt)
- (libraries ocaml_cohttp_lwt alcotest))

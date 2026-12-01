@@ -47,14 +47,14 @@ final case class EvalDocker(host: String, network: String, gateway: String):
   // default range runs out between back-to-back runs), and enough file
   // descriptors. Workspaces run as container root inside the dind daemon so
   // they can use its socket; that is not root on the host.
-  def sandbox(image: String): DockerSandbox =
+  def sandbox(image: String, cpus: Option[String] = None): DockerSandbox =
     DockerSandbox(
       defaultImage = image,
       user         = Some("0"),
       network      = Some(network),
       mounts       = List(DockerMount("/var/run/docker.sock", "/var/run/docker.sock")),
       env          = workspaceEnv,
-      extraRunArgs = EvalDocker.clientTuning,
+      extraRunArgs = EvalDocker.clientTuning ++ cpus.toList.flatMap(c => List("--cpuset-cpus", c)),
       namePrefix   = "dlm",
       dockerHost   = Some(host),
     )
@@ -90,6 +90,18 @@ final case class EvalDocker(host: String, network: String, gateway: String):
                         }
     yield tags.toMap
 
+  // Fails unless a container started with `--cpuset-cpus cpus` really runs on those CPUs (Docker only warns when the
+  // cpuset controller isn't available, and then runs the container on every CPU).
+  def checkCpuset(image: String, cpus: String): Task[Unit] =
+    run(List("run", "--rm", "--cpuset-cpus", cpus, "--entrypoint", "sh", image, "-c", "grep Cpus_allowed_list /proc/self/status"), 2.minutes)
+      .flatMap { r =>
+        val allowed = r.stdout.split("\\s+").lastOption.getOrElse("")
+        ZIO.fail(RuntimeException(
+          s"workspaces can't be pinned to CPUs $cpus (they got `$allowed`; ${r.stderr.trim.take(300)}). Delegate the cpuset " +
+            "cgroup controller to user sessions (systemd user@.service Delegate=\"cpu cpuset io memory pids\") or run with -Deval.cpus=none"
+        )).unless(r.exitCode == 0 && allowed == cpus).unit
+      }
+
   // Pulls the scenario server image so no run pays (or races) for the pull,
   // and returns its digest for the report.
   def pullScenarioImage: Task[String] =
@@ -118,6 +130,19 @@ final case class EvalDocker(host: String, network: String, gateway: String):
       EvalDocker.queryLine.findAllMatchIn(r.stdout + "\n" + r.stderr).map(_.group(1).stripSuffix(".").toLowerCase)
         .toList.groupBy(identity).view.mapValues(_.size).toMap
     }
+
+// The CPUs workspaces are pinned to by default (`docker run --cpuset-cpus`): the upper half of the machine's cores,
+// or none on a machine with fewer than 4. The kernel then runs everything in a workspace (the agent, the builds and
+// clients it runs, the harness's verification) only on those cores, and runtimes see that many cores
+// (`availableProcessors`, `NumCPU`, `available_parallelism`), so a client that keeps "every core" busy (scenario
+// 10) measures the cores it has. Host processes may still use those cores, but the scheduler moves them to the idle
+// ones. Containers the agent starts through the Docker socket (the scenario server) are not pinned. With rootless
+// Docker this needs the cpuset cgroup controller delegated to user sessions (systemd `Delegate=`); without it Docker
+// ignores the option with a warning, which `checkCpuset` turns into an error.
+object Cpus:
+  def default: Option[String] =
+    val n = java.lang.Runtime.getRuntime.availableProcessors
+    Option.when(n >= 4)(s"${n / 2}-${n - 1}")
 
 object EvalDocker:
   // A CoreDNS `log` line: `[INFO] 10.213.0.5:4000 - 123 "A IN example.com. udp 40 false 1232" NOERROR ...`.

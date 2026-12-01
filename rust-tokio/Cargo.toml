@@ -5,12 +5,9 @@ edition = "2021"
 rust-version = "1.79"
 
 [dependencies]
-reqwest = "0.13.1"
-testcontainers = "0.28.0"
-tokio = { version = "1.45.0", features = ["rt-multi-thread", "macros"] }
+reqwest = { version = "0.13.1", default-features = false }  # plain HTTP only: no TLS
+tokio = { version = "1.45.0", features = ["rt-multi-thread", "macros", "time", "sync"] }
 rand = "0.10.0"
 sha2 = "0.11.0"
 tokio-util = "0.7.15"
-procinfo = "0.4.2"
 procfs = "0.18.0"
-async-recursion = "1.1.1"

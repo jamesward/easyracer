@@ -1,4 +1,3 @@
 (executable
- (public_name ocaml_cohttp_eio)
  (name main)
- (libraries ocaml_cohttp_eio))
+ (libraries cohttp-eio eio eio_main eio.unix http uri unix))

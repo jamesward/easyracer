@@ -1,21 +1,10 @@
 {
   "name": "easyracer-javascript-stdlib",
   "version": "0.0.1",
+  "private": true,
   "type": "module",
-  "scripts": {
-    "dev": "nodemon main.js",
-    "test": "node --experimental-vm-modules --max-old-space-size=2048 node_modules/jest/bin/jest.js"
-  },
+  "main": "main.js",
   "engines": {
     "node": "22.21.1"
-  },
-  "devDependencies": {
-    "jest": "latest",
-    "@types/jest": "latest",
-    "nodemon": "latest",
-    "testcontainers": "latest"
-  },
-  "jest": {
-    "transform": {}
   }
 }
