@@ -335,7 +335,8 @@ clients = new Mapping<String, Run> {
     }
     // fetch the nix-shell dependencies before the scenarios' timeouts start
     build = "nix-shell --run true"
-    run = #"sh -c 'ulimit -n 16000; exec nix-shell --run "python main.py $1 $2"' sh"#
+    // scenario 3: each of the 10,000 racers can have two sockets open while connecting (localhost's ::1 and 127.0.0.1)
+    run = #"sh -c 'ulimit -n "$(ulimit -Hn)"; exec nix-shell --run "python main.py $1 $2"' sh"#
   }
 
   ["python-httpx-trio"] = new {

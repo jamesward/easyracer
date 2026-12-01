@@ -33,7 +33,7 @@ jobs:
     - name: Build
       run: nix-shell --run true
     - name: Verify scenarios
-      run: ../.github/scripts/verify.sh sh -c 'ulimit -n 16000; exec nix-shell --run "python main.py $1 $2"' sh
+      run: ../.github/scripts/verify.sh sh -c 'ulimit -n "$(ulimit -Hn)"; exec nix-shell --run "python main.py $1 $2"' sh
     defaults:
       run:
         working-directory: python-httpx-asyncio
