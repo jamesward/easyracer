@@ -1,18 +1,25 @@
 Easy Racer Python HTTPX Trio
 ----------------------------
 
-Setup:
+Python implementation that uses Trio for structured concurrency and HTTPX (its `AsyncClient` on Trio) for HTTP.
+Scenario 10 runs its CPU work in one process per core, because the GIL keeps threads from using more than one core.
+
+Build (fetches the dependencies with nix):
 ```
-nix-shell
-ulimit -n 16000
+nix-shell --run true
 ```
 
-Run against local server:
+Run all scenarios against a manually started scenario server on `localhost:8080`:
 ```
-python main.py
+nix-shell --run "ulimit -n 16000; python main.py"
 ```
 
-Test with EasyRacer Container:
+Run one scenario:
 ```
-pytest
+nix-shell --run "ulimit -n 16000; python main.py 4 http://localhost:8080"
+```
+
+Verify all scenarios against a scenario server started with a random seed:
+```
+../.github/scripts/verify.sh sh -c 'ulimit -n 16000; exec nix-shell --run "python main.py $1 $2"' sh
 ```
