@@ -11,16 +11,19 @@
 
 (maintainers "James Ward")
 
-(documentation https://url/to/documentation)
-
 (package
  (name ocaml_cohttp_eio)
  (synopsis "Cohttp Eio based code for easyracer")
+ (allow_empty)
  (depends
-  ocaml
+  (ocaml
+   (>= 5.1))
   dune
-  (eio  (>= 1.0))
-  eio_main
-  cohttp-eio
-  digestif
-  (alcotest :with-test)))
+  (eio
+   (= 1.2))
+  (eio_main
+   (= 1.2))
+  (cohttp-eio
+   (= 6.3.0))
+  http
+  uri))

@@ -32,9 +32,9 @@ jobs:
         java-version: '25'
     - uses: ruby/setup-ruby@v1
       with:
-        ruby-version: jruby
-        bundler-cache: 'true'
-        working-directory: jruby-concurrent
+        ruby-version: jruby-10.1.3.0
+    - name: Build
+      run: bundle config set --local path vendor/bundle && bundle install
     - name: Verify scenarios
       run: ../.github/scripts/verify.sh jruby src/main/ruby/main.rb
     defaults:

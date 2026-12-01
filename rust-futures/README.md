@@ -1,17 +1,21 @@
 Rust + futures
 --------------
 
-First, enable more open files:
+Rust implementation that uses the `futures` crate's combinators (`select_ok`, `select`, `join`, `try_join_all`,
+`FuturesUnordered`, `buffer_unordered`) for concurrency, `reqwest` for HTTP, and Tokio only as the executor and timer.
+
+Build:
 ```
-ulimit -n 12000
+cargo build --release
 ```
 
-Run:
+Run one scenario against a scenario server (scenario 3 opens 10,000 connections, so raise the open file limit first,
+for example `ulimit -n 16000`):
 ```
-cargo run
+./target/release/rust_futures 4 http://localhost:8080
 ```
 
-Test:
+Verify all scenarios against a scenario server started with a random seed:
 ```
-cargo test
+../.github/scripts/verify.sh ./target/release/rust_futures
 ```
