@@ -11,9 +11,9 @@ object ReportSpec extends ZIOSpecDefault:
 
   private val arms = List("alpha", "beta", "gamma").map(subject).flatMap(s => Variant.values.toList.map(Arm(s, _)))
 
-  private def sample(arm: Arm, n: Int) =
+  private def sample(arm: Arm, n: Int, wallMs: Long = 1000) =
     val attempt = WorkspaceAttempt(1, "t", "a", None, 1000, WorkspaceTotals.zero, Verification(Nil), 0, Nil)
-    WorkspaceSampleResult(arm.name, arm.label, "m", n, passed = true, List(attempt), WorkspaceTotals.zero.copy(wallMs = 1000), Nil, None)
+    WorkspaceSampleResult(arm.name, arm.label, "m", n, passed = true, List(attempt), WorkspaceTotals.zero.copy(wallMs = wallMs), Nil, None)
 
   def spec = suite("Report")(
     test("every table row keeps its leading pipe") {
@@ -31,7 +31,8 @@ object ReportSpec extends ZIOSpecDefault:
         (1 to n).map(sample(a, _))
       }
       val integ   = Report.integrity(samples)
-      val cells   = Report.agentExperience(Report.summarize(arms, samples, integ))
+      val report  = RunReport("t", "m", "g", "img", "ref", Map.empty, Report.summarize(arms, samples, integ), integ, samples)
+      val cells   = Report.agentExperience(report)
       val readme  =
         """| Source | Author(s) | Agent Experience |
           ||---|---|---|
@@ -43,11 +44,21 @@ object ReportSpec extends ZIOSpecDefault:
       val beta    = updated.find(_.contains("(beta)")).get
       assertTrue(
         cells.keySet == Set("alpha"),
-        cells("alpha").startsWith("basic: 5/5 passed"),
-        cells("alpha").contains("<br>pro: 5/5 passed"),
+        cells("alpha").startsWith("**basic**: 5/5 passed (min–max)<br>time 1s<br>"),
+        cells("alpha").contains("<br><br>**pro**: 5/5 passed (min–max)"),
         alpha.endsWith(s"| ${cells("alpha")} |"),
         alpha.startsWith("| [Alpha](alpha)<br>![tests](x) | someone |"),
         beta == "| [Beta](beta)<br>![tests](x) | someone |                  |",
+      )
+    },
+    test("Agent Experience: each measure is the median, with the range when the samples differ") {
+      val arm     = arms.head
+      val samples = List(60000L, 120000L, 180000L, 240000L, 600000L).zipWithIndex.map((ms, i) => sample(arm, i + 1, ms))
+      val integ   = Report.integrity(samples)
+      val report  = RunReport("t", "m", "g", "img", "ref", Map.empty, Report.summarize(List(arm), samples, integ), integ, samples)
+      val cell    = Report.agentExperience(report)(arm.client)
+      assertTrue(
+        cell == "**basic**: 5/5 passed (min–max)<br>time 3m00s (1m00s–10m00s)<br>tokens in 0<br>tokens out 0<br>turns 0",
       )
     },
   )

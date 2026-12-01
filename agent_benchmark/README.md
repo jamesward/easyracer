@@ -111,8 +111,8 @@ one JSON per sample, and `workspaces/<arm>-<n>/` with each finished workspace. E
 written live to `target/logs/<timestamp>/<arm>-<n>-attempt-<k>.jsonl`; follow the newest with `scripts/follow.sh`
 (needs `jq`).
 
-To fill the README's "Agent Experience" column from a report (only arms with at least 5 samples are written, one
-line per arm):
+To fill the README's "Agent Experience" column from a report (only arms with at least 5 samples are written; each
+arm gets its success count and the median and range of each measure, computed from the report's samples):
 
 ```bash
 ./sbta "runMain doeslangmatter.UpdateReadme results/<timestamp>/report.json"
@@ -133,6 +133,14 @@ forwarding, known-good clients regularly lose connections. So the daemon runs wi
 each workspace gets its own network namespace with `net.ipv4.ip_local_port_range=1024 65000`,
 `net.ipv4.tcp_tw_reuse=1`, and 65,536 file descriptors. These are set per container, and nothing on the host
 changes.
+
+Each workspace is pinned to a set of CPUs with `--cpuset-cpus`: by default the upper half of the machine's cores
+(`-Deval.cpus=<list>` to choose, `-Deval.cpus=none` to turn it off). Scenario 10 keeps every core busy and reports the
+process load, so on a busy desktop an unpinned client reads below the server's threshold; pinned, runtimes see only
+the workspace's cores and the rest of the machine's work moves to the others. The report records the CPUs. With
+rootless Docker this needs the cpuset cgroup controller delegated to user sessions, for example on NixOS
+`systemd.services."user@".serviceConfig.Delegate = "cpu cpuset io memory pids";` (then log in again); the harness
+checks it at startup.
 
 Images are tagged with a hash of their inputs (the base Dockerfile, `verify.sh`, and the client's Dockerfile), so
 a change rebuilds them. To start over: `docker rm -f dlm-dind && docker volume rm dlm-dind-data`.
