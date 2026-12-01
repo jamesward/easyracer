@@ -10,7 +10,7 @@ val PekkoHttpVersion = "2.0.1"
 libraryDependencies ++= Seq(
   "org.apache.pekko" %% "pekko-stream" % PekkoVersion,
   "org.apache.pekko" %% "pekko-http" % PekkoHttpVersion,
-  "org.asynchttpclient" % "async-http-client" % "3.0.14",
+  "org.asynchttpclient" % "async-http-client" % "3.0.15",
 )
 
 // a stable path for the launcher: universal/stage/bin/scala-pekko
