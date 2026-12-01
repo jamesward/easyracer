@@ -40,7 +40,7 @@ object Graders:
   val complexityQuestion: String =
     """Rate how complex this Easy Racer client implementation is to read, understand, and maintain, considering
       |the amount of code, the number of concepts and moving parts, control-flow and concurrency complexity, and
-      |boilerplate. Judge the client and its tests together, relative to the task.""".stripMargin
+      |boilerplate. Judge the whole client, including its build and run scripts, relative to the task.""".stripMargin
 
   val complexityLevels: List[String] = List(
     "1: trivial; minimal code with obvious structure",

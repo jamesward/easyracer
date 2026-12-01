@@ -4,18 +4,21 @@ Swift Combine
 Swift implementation that uses [Combine](https://developer.apple.com/documentation/combine) - Apple's Function Reactive Programming framework.
 As of 2022, this is an alternative approach to solving concurrency problems (in addition to async/await), especially if you are already using Combine.
 
-Swift's HTTP/concurrency model seems to rely on file descriptors under the hood, in order for scenario 3 to succeed,
-the file descriptors limit must be increased:
-```
-ulimit -n 10000
-``` 
+Combine is only available on Apple platforms. The client imports [OpenCombine](https://github.com/OpenCombine/OpenCombine)'s `OpenCombineShim`, which is Apple's Combine on Apple platforms and OpenCombine (an implementation of the same API) elsewhere, so it builds and runs on Linux and macOS 15 or later.
 
-Run the tests (manages scenario server in Docker):
+Scenario 3 raises the open-file limit itself, since each of its 10,000 requests needs a socket.
+
+Build:
 ```
-swift test -c release
+swift build -c release
 ```
 
-Run against a manually started scenario server:
+Run one scenario against a scenario server:
 ```
-swift run -c release
+.build/release/easyracer 4 http://localhost:8080
+```
+
+Verify all scenarios against a scenario server started with a random seed:
+```
+../.github/scripts/verify.sh .build/release/easyracer
 ```

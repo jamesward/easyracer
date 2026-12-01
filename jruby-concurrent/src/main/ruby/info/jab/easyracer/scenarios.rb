@@ -4,400 +4,616 @@ require "concurrent"
 require "digest"
 require "monitor"
 require "net/http"
+# Net::HTTP's error handling refers to OpenSSL::SSL::SSLError, which loads jruby-openssl the first time a request
+# fails with another error, such as a cancellation. Load it up front, so that it doesn't delay the first cancellation.
+require "openssl"
 require "securerandom"
 require "rjack-logback"
 require "timeout"
 require "uri"
 
-java_import java.lang.management.ManagementFactory
-java_import com.sun.management.OperatingSystemMXBean
-
+# Each scenario is self-contained: code is intentionally NOT shared across scenarios.
+# A scenario gets the executor that the entry point creates, and builds its URL with `url`.
+#
+# A racer is cancelled by raising Concurrent::CancelledOperationError in its thread, which interrupts a blocked
+# request or sleep; Net::HTTP.start then closes the racer's connection in its own ensure.
 class Scenarios
   LOG = RJack::SLF4J["info.jab.easyracer.Scenarios"]
 
-  # JDK 21+ virtual-thread-per-task executor exposed as concurrent-ruby's ExecutorService.
-  # JDK 25+ only exposes Executors.newVirtualThreadPerTaskExecutor() (no ThreadFactory overload in this JVM),
-  # so we assign a distinct thread name per submitted task so log patterns like %thread stay readable.
-  class VirtualThreadExecutorService < Concurrent::JavaExecutorService
-    TASK_NAME_SEQ = java.util.concurrent.atomic.AtomicLong.new(0)
-
-    def post(*args, &task)
-      raise ArgumentError, "no block given" unless block_given?
-
-      wrapped = proc do
-        thr = java.lang.Thread.current_thread
-        prior = thr.name
-        thr.name = "easyracer-vt-#{TASK_NAME_SEQ.get_and_increment}"
-        begin
-          task.call(*args)
-        ensure
-          thr.name = prior
-        end
-      end
-      super(*args, &wrapped)
-    end
-
-    private
-
-    def ns_initialize(opts = {})
-      @fallback_policy = opts.fetch(:fallback_policy, :abort)
-      @executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor
-    end
-  end
-
-  class << self
-    # Prefer virtual threads for blocking HTTP racers (e.g. scenario 3); falls back on older JDKs.
-    def async_executor
-      @async_executor ||= begin
-        VirtualThreadExecutorService.new(auto_terminate: false)
-      rescue StandardError
-        Concurrent.global_io_executor
-      end
-    end
-  end
-
-  private
-
-  def join_uri(path)
-    suffix = path.delete_prefix("/")
-    URI.join("#{@base}/", suffix)
-  end
-
-  def sleep(seconds)
-    Kernel.sleep(seconds)
-  end
-
-  def fetch_response(path, read_timeout: nil)
-    uri = join_uri(path)
-    limit = read_timeout.nil? ? 300 : read_timeout
-    Net::HTTP.start(
-      uri.hostname,
-      uri.port,
-      open_timeout: 5,
-      read_timeout: limit,
-      use_ssl: uri.scheme == "https"
-    ) do |http|
-      http.request(Net::HTTP::Get.new(uri))
-    end
-  end
-
-  # A 200 response's body is a result; anything else is a loser (nil).
-  def response_to_result(response)
-    return nil unless response.code.to_i == 200
-
-    response.body.to_s.strip
-  end
-
-  def request(path, read_timeout: nil)
-    response_to_result(fetch_response(path, read_timeout: read_timeout))
-  rescue StandardError
-    nil
-  end
-
-  # First non-nil result wins. Stop publishing late losing (nil) results once a winner is observed.
-  def race(builders)
-    completion = Queue.new
-    winner = Concurrent::AtomicBoolean.new(false)
-    futures = builders.map do |builder|
-      Concurrent::Future.execute(executor: self.class.async_executor) do
-        result = begin
-          builder.call
-        rescue StandardError
-          nil
-        end
-        completion.push(result) if !result.nil? || !winner.true?
-      end
-    end
-
-    builders.size.times do
-      result = completion.pop
-      unless result.nil?
-        winner.make_true
-        return result
-      end
-    end
-    nil
-  ensure
-    winner&.make_true
-    futures&.each do |future|
-      begin
-        future.cancel
-      rescue StandardError
-        nil
-      end
-    end
-  end
-
-  def scenario8_flow
-    open_res = fetch_response("/8?open")
-    return nil unless open_res.code.to_i == 200
-
-    resource_id = open_res.body.to_s.strip
-    LOG.info("Scenario 8: opened resource id=#{resource_id}")
-    verdict = nil
-    begin
-      use_res = fetch_response("/8?use=#{resource_id}")
-      verdict = response_to_result(use_res)
-    ensure
-      begin
-        LOG.info("Scenario 8: closing resource id=#{resource_id}")
-        fetch_response("/8?close=#{resource_id}")
-      rescue StandardError
-        nil
-      end
-    end
-    verdict
-  rescue StandardError
-    nil
-  end
-
-  def scenario10_poll_loop(id, cancelled)
-    os_bean = ManagementFactory.get_platform_mx_bean(OperatingSystemMXBean.java_class)
-    processors = Java::java.lang.Runtime.get_runtime.available_processors
-    loop do
-      load = os_bean.get_process_cpu_load
-      load = 0.0 if load.negative?
-      sample = load * processors
-      response = fetch_response("/10?#{id}=#{sample}")
-      code = response.code.to_i
-      if code >= 200 && code < 300
-        cancelled.make_true
-        return response_to_result(response)
-      elsif code >= 300 && code < 400
-        sleep(1)
-      else
-        cancelled.make_true
-        return nil
-      end
-    end
-  end
-
-  public
-
-  # Analogous concept of Constructor in Java
   def initialize(base_url)
     @base = base_url.to_s.chomp("/")
   end
 
-  def scenario1
-    LOG.info("Scenario 1")
-    race([
-      -> { request("/1") },
-      -> { request("/1") }
-    ])
+  # URL assembly: the scenario's URL, with a query string where the scenario needs one
+  def url(number, query = nil)
+    URI("#{@base}/#{number}#{query.nil? ? "" : "?#{query}"}")
   end
 
-  def scenario2
-    LOG.info("Scenario 2")
-    race([
-      -> { request("/2") },
-      -> { request("/2") }
-    ])
-  end
+  # Race 2 concurrent requests: the first successful response wins, and the loser is cancelled.
+  def scenario1(executor)
+    uri = url(1)
+    lock = Monitor.new
+    cancelled = false
+    running = {}
 
-  def scenario3
-    LOG.info("Scenario 3")
-    race(
-      Array.new(10_000) { 
-        -> { request("/3") 
-      } 
-    })
-  end
+    racer = lambda do
+      Concurrent::Promises.future_on(executor) do
+        lock.synchronize do
+          raise Concurrent::CancelledOperationError, "cancelled" if cancelled
 
-  def scenario4
-    LOG.info("Scenario 4")
-    race([
-      -> { request("/4", read_timeout: 1) },
-      -> { request("/4") }
-    ])
-  end
+          running[Thread.current] = true
+        end
+        begin
+          response = Net::HTTP.start(uri.host, uri.port, max_retries: 0) { |http| http.request_get(uri) }
+          raise "unexpected status #{response.code}" unless response.code == "200"
 
-  def scenario5
-    LOG.info("Scenario 5")
-    race([
-      -> { request("/5") },
-      -> { request("/5") }
-    ])
-  end
-
-  def scenario6
-    LOG.info("Scenario 6")
-    race([
-      -> { request("/6") },
-      -> { request("/6") },
-      -> { request("/6") }
-    ])
-  end
-
-  # Hedging: primary GET immediately, duplicate GET after ≥3s (server checks ~2s gap).
-  def scenario7
-    LOG.info("Scenario 7")
-    race([
-      -> { request("/7") },
-      -> { sleep(3); request("/7") }
-    ])
-  end
-
-  # Race two open→use→close pipelines; always close in ensure (server couples winner to close id).
-  def scenario8
-    LOG.info("Scenario 8")
-    race([-> { scenario8_flow }, -> { scenario8_flow }])
-  end
-
-  def scenario9
-    LOG.info("Scenario 9")
-    observations = Concurrent::Array.new
-    futures = Array.new(10) do
-      Concurrent::Future.execute(executor: self.class.async_executor) do
-        resp = fetch_response("/9")
-        observations << { at: Time.now, resp: resp }
-      rescue StandardError
-        observations << { at: Time.now, resp: nil }
-      end
-    end
-    futures.each do |f|
-      raise "scenario 9 timeout" unless f.wait(120)
-    end
-    pieces = observations.sort_by { |row| row[:at] }
-      .filter_map { |row| row[:resp] }
-      .select { |r| r.code.to_i == 200 }
-      .map { |r| r.body.to_s.strip }
-    pieces.join
-  end
-
-  # Blocker connection + CPU digest loop + load polling (server checks mean load during block).
-  def scenario10
-    LOG.info("Scenario 10")
-    id = SecureRandom.uuid.to_s
-    cancelled = Concurrent::AtomicBoolean.new(false)
-
-    cpu_future = Concurrent::Future.execute(executor: self.class.async_executor) do
-      buf = SecureRandom.random_bytes(512)
-      buf = Digest::SHA512.digest(buf) until cancelled.true?
-    end
-
-    blocker_future = Concurrent::Future.execute(executor: self.class.async_executor) do
-      begin
-        fetch_response("/10?#{id}")
-      rescue StandardError
-        nil
-      ensure
-        cancelled.make_true
+          response.body
+        ensure
+          lock.synchronize { running.delete(Thread.current) }
+        end
       end
     end
 
-    verdict = scenario10_poll_loop(id, cancelled)
-    blocker_future.wait(120)
+    racers = [racer.call, racer.call]
     begin
-      cpu_future.cancel
-    rescue StandardError
-      nil
+      Concurrent::Promises.any_fulfilled_future(*racers).value!
+    ensure
+      # cancel the losers, and wait until they've stopped
+      lock.synchronize do
+        cancelled = true
+        running.each_key { |thread| thread.raise(Concurrent::CancelledOperationError, "lost the race") }
+      end
+      racers.each(&:wait)
     end
-    verdict
   end
 
-  # Triple concurrent GET: third arrival wins (README: nested race semantics).
-  def scenario11
-    LOG.info("Scenario 11")
-    race(Array.new(3) { -> { request("/11") } })
+  # Race 2 concurrent requests, where one produces a connection error.
+  def scenario2(executor)
+    uri = url(2)
+    lock = Monitor.new
+    cancelled = false
+    running = {}
+
+    racer = lambda do
+      Concurrent::Promises.future_on(executor) do
+        lock.synchronize do
+          raise Concurrent::CancelledOperationError, "cancelled" if cancelled
+
+          running[Thread.current] = true
+        end
+        begin
+          response = Net::HTTP.start(uri.host, uri.port, max_retries: 0) { |http| http.request_get(uri) }
+          raise "unexpected status #{response.code}" unless response.code == "200"
+
+          response.body
+        ensure
+          lock.synchronize { running.delete(Thread.current) }
+        end
+      end
+    end
+
+    racers = [racer.call, racer.call]
+    begin
+      Concurrent::Promises.any_fulfilled_future(*racers).value!
+    ensure
+      lock.synchronize do
+        cancelled = true
+        running.each_key { |thread| thread.raise(Concurrent::CancelledOperationError, "lost the race") }
+      end
+      racers.each(&:wait)
+    end
+  end
+
+  # Race 10,000 concurrent requests, where one produces a connection error.
+  def scenario3(executor)
+    uri = url(3)
+    lock = Monitor.new
+    cancelled = false
+    running = {}
+
+    racer = lambda do
+      Concurrent::Promises.future_on(executor) do
+        lock.synchronize do
+          raise Concurrent::CancelledOperationError, "cancelled" if cancelled
+
+          running[Thread.current] = true
+        end
+        begin
+          response = Net::HTTP.start(uri.host, uri.port, max_retries: 0) { |http| http.request_get(uri) }
+          raise "unexpected status #{response.code}" unless response.code == "200"
+
+          response.body
+        ensure
+          lock.synchronize { running.delete(Thread.current) }
+        end
+      end
+    end
+
+    racers = Array.new(10_000) { racer.call }
+    begin
+      Concurrent::Promises.any_fulfilled_future(*racers).value!
+    ensure
+      lock.synchronize do
+        cancelled = true
+        running.each_key { |thread| thread.raise(Concurrent::CancelledOperationError, "lost the race") }
+      end
+      racers.each(&:wait)
+    end
+  end
+
+  # Race 2 concurrent requests, one of them with a 1 second timeout.
+  def scenario4(executor)
+    uri = url(4)
+    lock = Monitor.new
+    cancelled = false
+    running = {}
+
+    racer = lambda do |timeout|
+      Concurrent::Promises.future_on(executor) do
+        lock.synchronize do
+          raise Concurrent::CancelledOperationError, "cancelled" if cancelled
+
+          running[Thread.current] = true
+        end
+        begin
+          request = lambda do
+            Net::HTTP.start(uri.host, uri.port, max_retries: 0) { |http| http.request_get(uri) }
+          end
+          # the timeout raises in this thread, which stops the request and closes its connection
+          response = timeout.nil? ? request.call : Timeout.timeout(timeout) { request.call }
+          raise "unexpected status #{response.code}" unless response.code == "200"
+
+          response.body
+        ensure
+          lock.synchronize { running.delete(Thread.current) }
+        end
+      end
+    end
+
+    racers = [racer.call(1), racer.call(nil)]
+    begin
+      Concurrent::Promises.any_fulfilled_future(*racers).value!
+    ensure
+      lock.synchronize do
+        cancelled = true
+        running.each_key { |thread| thread.raise(Concurrent::CancelledOperationError, "lost the race") }
+      end
+      racers.each(&:wait)
+    end
+  end
+
+  # Race 2 concurrent requests, where a non-200 response is a loser.
+  def scenario5(executor)
+    uri = url(5)
+    lock = Monitor.new
+    cancelled = false
+    running = {}
+
+    racer = lambda do
+      Concurrent::Promises.future_on(executor) do
+        lock.synchronize do
+          raise Concurrent::CancelledOperationError, "cancelled" if cancelled
+
+          running[Thread.current] = true
+        end
+        begin
+          response = Net::HTTP.start(uri.host, uri.port, max_retries: 0) { |http| http.request_get(uri) }
+          raise "unexpected status #{response.code}" unless response.code == "200"
+
+          response.body
+        ensure
+          lock.synchronize { running.delete(Thread.current) }
+        end
+      end
+    end
+
+    racers = [racer.call, racer.call]
+    begin
+      Concurrent::Promises.any_fulfilled_future(*racers).value!
+    ensure
+      lock.synchronize do
+        cancelled = true
+        running.each_key { |thread| thread.raise(Concurrent::CancelledOperationError, "lost the race") }
+      end
+      racers.each(&:wait)
+    end
+  end
+
+  # Race 3 concurrent requests, where a non-200 response is a loser.
+  def scenario6(executor)
+    uri = url(6)
+    lock = Monitor.new
+    cancelled = false
+    running = {}
+
+    racer = lambda do
+      Concurrent::Promises.future_on(executor) do
+        lock.synchronize do
+          raise Concurrent::CancelledOperationError, "cancelled" if cancelled
+
+          running[Thread.current] = true
+        end
+        begin
+          response = Net::HTTP.start(uri.host, uri.port, max_retries: 0) { |http| http.request_get(uri) }
+          raise "unexpected status #{response.code}" unless response.code == "200"
+
+          response.body
+        ensure
+          lock.synchronize { running.delete(Thread.current) }
+        end
+      end
+    end
+
+    racers = [racer.call, racer.call, racer.call]
+    begin
+      Concurrent::Promises.any_fulfilled_future(*racers).value!
+    ensure
+      lock.synchronize do
+        cancelled = true
+        running.each_key { |thread| thread.raise(Concurrent::CancelledOperationError, "lost the race") }
+      end
+      racers.each(&:wait)
+    end
+  end
+
+  # Start a request, and if it hasn't won after 3 seconds, race it with a second one (hedging).
+  def scenario7(executor)
+    uri = url(7)
+    lock = Monitor.new
+    cancelled = false
+    running = {}
+
+    racer = lambda do |delay|
+      Concurrent::Promises.future_on(executor) do
+        lock.synchronize do
+          raise Concurrent::CancelledOperationError, "cancelled" if cancelled
+
+          running[Thread.current] = true
+        end
+        begin
+          # cancelling the racer interrupts the sleep
+          sleep(delay)
+          response = Net::HTTP.start(uri.host, uri.port, max_retries: 0) { |http| http.request_get(uri) }
+          raise "unexpected status #{response.code}" unless response.code == "200"
+
+          response.body
+        ensure
+          lock.synchronize { running.delete(Thread.current) }
+        end
+      end
+    end
+
+    racers = [racer.call(0), racer.call(3)]
+    begin
+      Concurrent::Promises.any_fulfilled_future(*racers).value!
+    ensure
+      lock.synchronize do
+        cancelled = true
+        running.each_key { |thread| thread.raise(Concurrent::CancelledOperationError, "lost the race") }
+      end
+      racers.each(&:wait)
+    end
+  end
+
+  # Race 2 concurrent open, use and close sequences, where a non-20x "use" response is a loser.
+  def scenario8(executor)
+    lock = Monitor.new
+    cancelled = false
+    running = {}
+
+    racer = lambda do
+      Concurrent::Promises.future_on(executor) do
+        id = nil
+        begin
+          # only opening and using can be cancelled: closing happens even when the racer is cancelled
+          lock.synchronize do
+            raise Concurrent::CancelledOperationError, "cancelled" if cancelled
+
+            running[Thread.current] = true
+          end
+          begin
+            open_uri = url(8, "open")
+            open = Net::HTTP.start(open_uri.host, open_uri.port, max_retries: 0) { |http| http.request_get(open_uri) }
+            raise "unexpected open status #{open.code}" unless open.code == "200"
+
+            id = open.body
+            use_uri = url(8, "use=#{id}")
+            use = Net::HTTP.start(use_uri.host, use_uri.port, max_retries: 0) { |http| http.request_get(use_uri) }
+            raise "unexpected use status #{use.code}" unless use.code.start_with?("2")
+
+            use.body
+          ensure
+            lock.synchronize { running.delete(Thread.current) }
+          end
+        ensure
+          unless id.nil?
+            LOG.info("Scenario 8: closing resource #{id}")
+            close_uri = url(8, "close=#{id}")
+            Net::HTTP.start(close_uri.host, close_uri.port, max_retries: 0) { |http| http.request_get(close_uri) }
+          end
+        end
+      end
+    end
+
+    racers = [racer.call, racer.call]
+    begin
+      Concurrent::Promises.any_fulfilled_future(*racers).value!
+    ensure
+      lock.synchronize do
+        cancelled = true
+        running.each_key { |thread| thread.raise(Concurrent::CancelledOperationError, "lost the race") }
+      end
+      racers.each(&:wait)
+    end
+  end
+
+  # Make 10 concurrent requests, and assemble the bodies of the 200 responses in the order they responded.
+  def scenario9(executor)
+    uri = url(9)
+    parts = Concurrent::Array.new
+
+    requests = Array.new(10) do
+      Concurrent::Promises.future_on(executor) do
+        response = Net::HTTP.start(uri.host, uri.port, max_retries: 0) { |http| http.request_get(uri) }
+        # a non-200 response isn't part of the answer
+        parts << response.body if response.code == "200"
+      end
+    end
+    Concurrent::Promises.zip_futures(*requests).value!
+    parts.join
+  end
+
+  # Keep every core busy while a request is open, and report the process load every second.
+  def scenario10(executor)
+    id = SecureRandom.uuid
+    # cgroup and affinity aware
+    cores = java.lang.Runtime.runtime.available_processors
+    blocker_done = Concurrent::AtomicBoolean.new(false)
+
+    # Part 1: the blocking request; when its connection closes, the computation is cancelled
+    blocker_thread = Concurrent::Promises.resolvable_future
+    blocker = Concurrent::Promises.future_on(executor) do
+      blocker_thread.fulfill(Thread.current)
+      blocker_uri = url(10, id)
+      response = Net::HTTP.start(blocker_uri.host, blocker_uri.port, max_retries: 0, read_timeout: nil) do |http|
+        http.request_get(blocker_uri)
+      end
+      LOG.info("Scenario 10: blocker responded #{response.code}")
+    ensure
+      blocker_done.make_true
+    end
+
+    # platform threads, one per core, so the virtual threads' carriers stay free for the requests
+    cpu_pool = Concurrent::FixedThreadPool.new(cores)
+    workers = Array.new(cores) do
+      Concurrent::Promises.future_on(cpu_pool) do
+        hash = SecureRandom.random_bytes(32)
+        hash = Digest::SHA256.digest(hash) until blocker_done.true?
+      end
+    end
+
+    # Part 2: every second, report the process load: CPU time / (wall time × cores)
+    begin
+      os = java.lang.management.ManagementFactory.operating_system_mx_bean
+      last_cpu = os.process_cpu_time
+      last_wall = java.lang.System.nano_time
+      loop do
+        sleep(1)
+        cpu = os.process_cpu_time
+        wall = java.lang.System.nano_time
+        load = (cpu - last_cpu).to_f / ((wall - last_wall) * cores)
+        last_cpu = cpu
+        last_wall = wall
+
+        report_uri = url(10, "#{id}=#{format("%.3f", load)}")
+        response = Net::HTTP.start(report_uri.host, report_uri.port, max_retries: 0) { |http| http.request_get(report_uri) }
+        status = response.code.to_i
+        LOG.info("Scenario 10: reported load #{format("%.3f", load)}, status #{status}")
+        break response.body if (200...300).cover?(status)
+        break "load report failed with status #{status}: #{response.body}" unless (300...400).cover?(status)
+        # 30x: keep reporting
+      end
+    ensure
+      # cancel the blocker if it's still open, stop the computation, and wait until everything has stopped
+      blocker_thread.value.raise(Concurrent::CancelledOperationError, "scenario 10 is over") unless blocker.resolved?
+      blocker.wait
+      blocker_done.make_true
+      workers.each(&:wait)
+      cpu_pool.shutdown
+    end
+  end
+
+  # Race a request with a race of 2 requests, where all the racers can fail.
+  def scenario11(executor)
+    uri = url(11)
+    lock = Monitor.new
+    cancelled = false
+    running = {}
+
+    request = lambda do
+      response = Net::HTTP.start(uri.host, uri.port, max_retries: 0) { |http| http.request_get(uri) }
+      raise "unexpected status #{response.code}" unless response.code == "200"
+
+      response.body
+    end
+
+    inner_race = lambda do
+      inner_lock = Monitor.new
+      inner_cancelled = false
+      inner_running = {}
+      inner_racer = lambda do
+        Concurrent::Promises.future_on(executor) do
+          inner_lock.synchronize do
+            raise Concurrent::CancelledOperationError, "cancelled" if inner_cancelled
+
+            inner_running[Thread.current] = true
+          end
+          begin
+            request.call
+          ensure
+            inner_lock.synchronize { inner_running.delete(Thread.current) }
+          end
+        end
+      end
+
+      inner_racers = [inner_racer.call, inner_racer.call]
+      begin
+        Concurrent::Promises.any_fulfilled_future(*inner_racers).value!
+      ensure
+        # runs when the inner race is over, and when the outer race cancels it
+        inner_lock.synchronize do
+          inner_cancelled = true
+          inner_running.each_key { |thread| thread.raise(Concurrent::CancelledOperationError, "lost the race") }
+        end
+        inner_racers.each(&:wait)
+      end
+    end
+
+    racer = lambda do |body|
+      Concurrent::Promises.future_on(executor) do
+        lock.synchronize do
+          raise Concurrent::CancelledOperationError, "cancelled" if cancelled
+
+          running[Thread.current] = true
+        end
+        begin
+          body.call
+        ensure
+          lock.synchronize { running.delete(Thread.current) }
+        end
+      end
+    end
+
+    racers = [racer.call(request), racer.call(inner_race)]
+    begin
+      Concurrent::Promises.any_fulfilled_future(*racers).value!
+    ensure
+      lock.synchronize do
+        cancelled = true
+        running.each_key { |thread| thread.raise(Concurrent::CancelledOperationError, "lost the race") }
+      end
+      racers.each(&:wait)
+    end
   end
 
   # Race a request that's retried after the server's Retry-After delay with a plain request. The retrying racer
-  # waits on the `cancelled` event, so cancelling it wakes it up instead of letting it retry, and it makes the
-  # release request in its own `ensure`. The race only finishes once both racers have stopped.
-  def scenario12
-    LOG.info("Scenario 12")
-    id = SecureRandom.uuid.to_s
-    executor = self.class.async_executor
-    cancelled = Concurrent::Event.new
+  # releases its resource in its ensure when it stops, and the race isn't over until it has.
+  def scenario12(executor)
+    id = SecureRandom.uuid
+    lock = Monitor.new
+    cancelled = false
+    running = {}
 
-    retrying = Concurrent::Promises.future_on(executor) do
-      loop do
-        response = Net::HTTP.get_response(join_uri("/12?attempt=#{id}"))
-        retry_after = response["Retry-After"]
-        if response.code.to_i == 200
-          break response.body.to_s
-        elsif response.code.to_i == 503 && !retry_after.nil?
-          # Event#wait returns true when the event is set before the delay is over
-          raise Concurrent::CancelledOperationError, "scenario 12 retrying racer cancelled" if cancelled.wait(Integer(retry_after))
-        else
-          raise "scenario 12 attempt: unexpected status #{response.code}"
+    retrying = lambda do
+      begin
+        # only the attempts and the waits between them can be cancelled: the release happens even when cancelled
+        lock.synchronize do
+          raise Concurrent::CancelledOperationError, "cancelled" if cancelled
+
+          running[Thread.current] = true
         end
+        begin
+          attempt_uri = url(12, "attempt=#{id}")
+          loop do
+            response = Net::HTTP.start(attempt_uri.host, attempt_uri.port, max_retries: 0) do |http|
+              http.request_get(attempt_uri)
+            end
+            break response.body if response.code == "200"
+            raise "unexpected attempt status #{response.code}" unless response.code == "503" && response["Retry-After"]
+
+            # cancelling the racer interrupts the wait, so it doesn't retry
+            sleep(Integer(response["Retry-After"]))
+          end
+        ensure
+          lock.synchronize { running.delete(Thread.current) }
+        end
+      ensure
+        # the racer hasn't stopped until the release response arrives
+        LOG.info("Scenario 12: retrying racer stopped, releasing")
+        release_uri = url(12, "release=#{id}")
+        Net::HTTP.start(release_uri.host, release_uri.port, max_retries: 0) { |http| http.request_get(release_uri) }
       end
-    ensure
-      # the racer hasn't stopped until the release response arrives
-      LOG.info("Scenario 12: retrying racer stopped, releasing")
-      Net::HTTP.get_response(join_uri("/12?release=#{id}"))
     end
 
-    plain = Concurrent::Promises.future_on(executor) do
-      response = Net::HTTP.get_response(join_uri("/12?#{id}"))
-      raise "scenario 12 plain: unexpected status #{response.code}" unless response.code.to_i == 200
+    plain = lambda do
+      lock.synchronize do
+        raise Concurrent::CancelledOperationError, "cancelled" if cancelled
 
-      response.body.to_s
+        running[Thread.current] = true
+      end
+      begin
+        plain_uri = url(12, id)
+        response = Net::HTTP.start(plain_uri.host, plain_uri.port, max_retries: 0) { |http| http.request_get(plain_uri) }
+        raise "unexpected status #{response.code}" unless response.code == "200"
+
+        response.body
+      ensure
+        lock.synchronize { running.delete(Thread.current) }
+      end
     end
 
+    racers = [Concurrent::Promises.future_on(executor, &retrying), Concurrent::Promises.future_on(executor, &plain)]
     begin
-      Concurrent::Promises.any_fulfilled_future(retrying, plain).wait
+      # the winner's body isn't used: the result comes from the after request
+      Concurrent::Promises.any_fulfilled_future(*racers).wait
     ensure
-      # cancel the loser, then wait for both racers, including the loser's cleanup, to stop
-      cancelled.set
-      [retrying, plain].each(&:wait)
+      # cancel the loser, and wait until it, including its cleanup, has stopped
+      lock.synchronize do
+        cancelled = true
+        running.each_key { |thread| thread.raise(Concurrent::CancelledOperationError, "lost the race") }
+      end
+      racers.each(&:wait)
     end
-    Net::HTTP.get_response(join_uri("/12?after=#{id}")).body.to_s.strip
+
+    after_uri = url(12, "after=#{id}")
+    Net::HTTP.start(after_uri.host, after_uri.port, max_retries: 0) { |http| http.request_get(after_uri) }.body
   end
 
-  # 200 requests, with a semaphore keeping at most 10 open: the next starts as soon as one completes.
-  def scenario13
-    LOG.info("Scenario 13")
-    id = SecureRandom.uuid.to_s
-    executor = self.class.async_executor
-    uri = join_uri("/13?#{id}")
+  # Make 200 requests, with a semaphore keeping at most 10 open: the next starts as soon as one completes.
+  def scenario13(executor)
+    id = SecureRandom.uuid
+    uri = url(13, id)
     permits = Concurrent::Semaphore.new(10)
 
     requests = Array.new(200) do
       # wait until fewer than 10 requests are open
       permits.acquire
       Concurrent::Promises.future_on(executor) do
-        response = Net::HTTP.get_response(uri)
-        raise "scenario 13: unexpected status #{response.code}" unless response.code.to_i == 200
+        response = Net::HTTP.start(uri.host, uri.port, max_retries: 0) { |http| http.request_get(uri) }
+        raise "scenario 13: unexpected status #{response.code}" unless response.code == "200"
 
-        response.body.to_s
+        response.body
       ensure
         permits.release
       end
     end
     Concurrent::Promises.zip_futures(*requests).value!
 
-    Net::HTTP.get_response(join_uri("/13?result=#{id}")).body.to_s.strip
+    result_uri = url(13, "result=#{id}")
+    Net::HTTP.start(result_uri.host, result_uri.port, max_retries: 0) { |http| http.request_get(result_uri) }.body
   end
 
-  # One request per item, at most 10 open at a time. Each attempt runs in Timeout.timeout(1), which raises in the
-  # attempt's thread when it expires, so the blocked request stops and Net::HTTP.start's ensure closes its
+  # Request each item from 0 to 99, with at most 10 requests open at a time and a 1 second timeout for each. A
+  # timeout raises in the attempt's thread, so the blocked request stops and Net::HTTP.start's ensure closes its
   # connection before the permit is released. Then the item is requested again.
-  def scenario14
-    LOG.info("Scenario 14")
-    id = SecureRandom.uuid.to_s
-    executor = self.class.async_executor
+  def scenario14(executor)
+    id = SecureRandom.uuid
     permits = Concurrent::Semaphore.new(10)
 
     items = Array.new(100) do |item|
       Concurrent::Promises.future_on(executor) do
-        uri = join_uri("/14?#{id}=#{item}")
+        uri = url(14, "#{id}=#{item}")
         loop do
           permits.acquire
           begin
             response = Timeout.timeout(1) do
-              # no automatic retry, so a request is only made again after its timeout
-              Net::HTTP.start(uri.hostname, uri.port, max_retries: 0) do |http|
-                http.request(Net::HTTP::Get.new(uri))
-              end
+              Net::HTTP.start(uri.host, uri.port, max_retries: 0) { |http| http.request_get(uri) }
             end
-            raise "scenario 14: unexpected status #{response.code}" unless response.code.to_i == 200
+            raise "scenario 14: unexpected status #{response.code}" unless response.code == "200"
 
-            break response.body.to_s
+            break response.body
           rescue Timeout::Error
-            LOG.info("Scenario 14: item #{item} timed out, retrying")
+            LOG.info("Scenario 14: item #{item} timed out, requesting it again")
           ensure
             permits.release
           end
@@ -406,44 +622,34 @@ class Scenarios
     end
     Concurrent::Promises.zip_futures(*items).value!
 
-    Net::HTTP.get_response(join_uri("/14?result=#{id}")).body.to_s.strip
+    result_uri = url(14, "result=#{id}")
+    Net::HTTP.start(result_uri.host, result_uri.port, max_retries: 0) { |http| http.request_get(result_uri) }.body
   end
 
-  # 5 requests that must all succeed. The group fails as soon as one request fails; then the other requests are
-  # cancelled by closing their connections from this thread, which wakes their blocked reads, and the result
+  # Make 5 concurrent requests that must all succeed: the first failure cancels the others, and the result
   # request waits until they've all stopped.
-  def scenario15
-    LOG.info("Scenario 15")
-    id = SecureRandom.uuid.to_s
-    executor = self.class.async_executor
-    uri = join_uri("/15?#{id}")
-    # guards opening and closing the connections, so cancelling can't miss a connection that's being opened
+  def scenario15(executor)
+    id = SecureRandom.uuid
+    uri = url(15, id)
     lock = Monitor.new
     cancelled = false
-    connections = Array.new(5) do
-      http = Net::HTTP.new(uri.hostname, uri.port)
-      # no automatic retry: a request whose connection is closed by the cancellation fails
-      http.max_retries = 0
-      # Net::HTTP#request reconnects if the connection was closed before it started, so refuse to once cancelled
-      http.define_singleton_method(:connect) do
-        lock.synchronize do
-          raise Concurrent::CancelledOperationError, "scenario 15 request cancelled" if cancelled
+    running = {}
 
-          super()
-        end
-      end
-      http
-    end
-
-    requests = connections.map do |http|
+    requests = Array.new(5) do
       Concurrent::Promises.future_on(executor) do
-        lock.synchronize { http.start }
-        response = http.request(Net::HTTP::Get.new(uri))
-        raise "scenario 15: request failed with status #{response.code}" unless response.code.to_i == 200
+        lock.synchronize do
+          raise Concurrent::CancelledOperationError, "cancelled" if cancelled
 
-        response.body.to_s
-      ensure
-        lock.synchronize { http.finish if http.started? }
+          running[Thread.current] = true
+        end
+        begin
+          response = Net::HTTP.start(uri.host, uri.port, max_retries: 0) { |http| http.request_get(uri) }
+          raise "scenario 15: request failed with status #{response.code}" unless response.code == "200"
+
+          response.body
+        ensure
+          lock.synchronize { running.delete(Thread.current) }
+        end
       end
     end
 
@@ -458,35 +664,15 @@ class Scenarios
       # expected: one of the requests fails
       LOG.info("Scenario 15: group failed: #{e.message}")
     ensure
-      # cancel the other requests, then wait for them all to stop
+      # cancel the other requests, and wait until they've all stopped
       lock.synchronize do
         cancelled = true
-        connections.each { |http| http.finish if http.started? }
+        running.each_key { |thread| thread.raise(Concurrent::CancelledOperationError, "cancelled by the failure") }
       end
       requests.each(&:wait)
     end
 
-    Net::HTTP.get_response(join_uri("/15?result=#{id}")).body.to_s.strip
-  end
-
-  def scenario(number)
-    case number
-    when 1 then scenario1
-    when 2 then scenario2
-    when 3 then scenario3
-    when 4 then scenario4
-    when 5 then scenario5
-    when 6 then scenario6
-    when 7 then scenario7
-    when 8 then scenario8
-    when 9 then scenario9
-    when 10 then scenario10
-    when 11 then scenario11
-    when 12 then scenario12
-    when 13 then scenario13
-    when 14 then scenario14
-    when 15 then scenario15
-    else raise ArgumentError, "unknown scenario: #{number}"
-    end
+    result_uri = url(15, "result=#{id}")
+    Net::HTTP.start(result_uri.host, result_uri.port, max_retries: 0) { |http| http.request_get(result_uri) }.body
   end
 end

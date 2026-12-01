@@ -1,21 +1,23 @@
 Swift Async/Await
 -----------------
 
-Swift implementation that uses only Swift's native [concurrency](https://docs.swift.org/swift-book/documentation/the-swift-programming-language/concurrency/) constructs (`async`/`await`, TaskGroups).
+Swift implementation that uses only Swift's native [concurrency](https://docs.swift.org/swift-book/documentation/the-swift-programming-language/concurrency/) constructs (`async`/`await`, TaskGroups) and Foundation's `URLSession` (in the `FoundationNetworking` module on Linux).
 As of 2022, this is the recommended way of doing concurrency in Swift, if you are not using any libraries.
+It builds and runs on Linux and macOS 15 or later.
 
-Swift's HTTP/concurrency model seems to rely on file descriptors under the hood, in order for scenario 3 to succeed,
-the file descriptors limit must be increased:
-```
-ulimit -n 10000
-``` 
+Scenario 3 raises the open-file limit itself, since each of its 10,000 requests needs a socket.
 
-Run the tests (manages scenario server in Docker):
+Build:
 ```
-swift test -c release
+swift build -c release
 ```
 
-Run against a manually started scenario server:
+Run one scenario against a scenario server:
 ```
-swift run -c release
+.build/release/easyracer 4 http://localhost:8080
+```
+
+Verify all scenarios against a scenario server started with a random seed:
+```
+../.github/scripts/verify.sh .build/release/easyracer
 ```

@@ -2,12 +2,10 @@
 let
   my-python-packages = p: with p; [
     httpx
-    testcontainers
     trio
-    pytest
-    deprecation
-    docker
-    wrapt
+    psutil
+    # httpcore uses sniffio to detect the async library when it is installed, which is much faster than without it
+    sniffio
   ];
-  my-python = pkgs.python311.withPackages my-python-packages;
+  my-python = pkgs.python3.withPackages my-python-packages;
 in my-python.env

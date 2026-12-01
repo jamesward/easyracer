@@ -6,10 +6,12 @@
     paths:
     - python-httpx-trio/**
     - .github/workflows/python-httpx-trio.yaml
+    - .github/scripts/verify.sh
   pull_request:
     paths:
     - python-httpx-trio/**
     - .github/workflows/python-httpx-trio.yaml
+    - .github/scripts/verify.sh
   workflow_run:
     workflows:
     - scenario-server
@@ -28,9 +30,10 @@ jobs:
       with:
         nix_path: nixpkgs=channel:nixpkgs-unstable
         github_access_token: ${{ secrets.GITHUB_TOKEN }}
-    - run: |-
-        ulimit -n 16000
-        nix-shell --run "pytest"
+    - name: Build
+      run: nix-shell --run true
+    - name: Verify scenarios
+      run: ../.github/scripts/verify.sh sh -c 'ulimit -n 16000; exec nix-shell --run "python main.py $1 $2"' sh
     defaults:
       run:
         working-directory: python-httpx-trio

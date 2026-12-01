@@ -6,10 +6,12 @@
     paths:
     - swift-async/**
     - .github/workflows/swift-async.yaml
+    - .github/scripts/verify.sh
   pull_request:
     paths:
     - swift-async/**
     - .github/workflows/swift-async.yaml
+    - .github/scripts/verify.sh
   workflow_run:
     workflows:
     - scenario-server
@@ -20,24 +22,14 @@ concurrency:
   cancel-in-progress: true
 jobs:
   test:
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     if: ${{ github.event.workflow_run == null || github.event.workflow_run.conclusion == 'success' }}
     steps:
     - uses: actions/checkout@v4
-    - uses: atomicjar/testcontainers-cloud-setup-action@v1
-      with:
-        token: ${{ secrets.TC_CLOUD_TOKEN }}
-    - name: Set up Docker socket
-      run: |-
-        brew install socat
-        DOCKER_PORT=$(grep tc.host ~/.testcontainers.properties | cut -d: -f3)
-        sudo socat UNIX-LISTEN:/var/run/docker.sock,reuseaddr,fork TCP-CONNECT:127.0.0.1:$DOCKER_PORT &
-        sleep 2
-        sudo chmod a+rw /var/run/docker.sock
-    - name: Select Xcode version
-      run: sudo xcode-select -s '/Applications/Xcode_16.3.app/Contents/Developer'
-    - name: Run scenarios
-      run: swift test --disable-swift-testing
+    - name: Build
+      run: swift build -c release
+    - name: Verify scenarios
+      run: ../.github/scripts/verify.sh .build/release/easyracer
     defaults:
       run:
         working-directory: swift-async
