@@ -19,6 +19,8 @@ let package = Package(
             dependencies: [
                 "EasyRacer",
                 .product(name: "DockerClientSwift", package: "docker-client-swift"),
-            ]),
+            ],
+            // DockerClientSwift's types (PortBinding) aren't Sendable, which Swift 6 mode rejects in the test's set-up.
+            swiftSettings: [.swiftLanguageMode(.v5)]),
     ]
 )
