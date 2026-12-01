@@ -82,7 +82,16 @@ async def scenario3(client: httpx.AsyncClient, url: str) -> str:
                 try:
                     return await next_done
                 except Exception as e:
-                    print(f"racer lost: {e!r}", file=sys.stderr)
+                    # the underlying OS errors, which httpx's "All connection attempts failed" hides
+                    causes = []
+                    c = e.__cause__ or e.__context__
+                    while c is not None and len(causes) < 6:
+                        if isinstance(c, BaseExceptionGroup):
+                            causes += [repr(x) for x in c.exceptions]
+                        else:
+                            causes.append(repr(c))
+                        c = c.__cause__ or c.__context__
+                    print(f"racer lost: {e!r} caused by {causes}", file=sys.stderr)
             raise Exception("all racers failed")
         finally:
             for task in tasks:
