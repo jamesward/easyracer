@@ -118,11 +118,9 @@ Fix the client on its own branch, `claude/compliance-<client>`, from the default
 
 Validate before pushing:
 
-- Migrated clients (with `build` and `run` in `.github/workflows/clients.pkl`): run the `build`
-  command, then `../.github/scripts/verify.sh <run>` from the client's directory. All 15 scenarios
-  must pass. Start Docker first ("Docker for tests" in the Skill).
-- Clients that still use their own tests: run the test command from their generated workflow
-  (`.github/workflows/<client>.yaml`).
+- Run the client's `build` command from `.github/workflows/clients.pkl`, then
+  `../.github/scripts/verify.sh <run>` from the client's directory. All 15 scenarios must pass.
+  Start Docker first ("Docker for tests" in the Skill).
 - If the client's toolchain isn't available in the session and you can't install it, say so in the
   PR and let the PR's CI be the authority. The client's workflow runs on PRs that change its
   directory.
