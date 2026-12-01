@@ -183,7 +183,12 @@ object EasyRacerClient extends ZIOAppDefault:
       val id = Random.nextUUID.run.toString
       val req = Client.batched(Request.get(scenarioUrl(15) + s"?$id")).filterOrFail(_.status.isSuccess)(Error())
       // the first failure interrupts the other requests and waits for them to stop
-      ZIO.collectAllParDiscard(List.fill(5)(req)).ignore.run
+      val t0 = java.lang.System.nanoTime()
+      val ms = () => (java.lang.System.nanoTime() - t0) / 1000000
+      val timed = (ZIO.succeed(java.lang.System.err.println(s"scenario 15: request starting at ${ms()}ms")) *> req).tapBoth(e => ZIO.succeed(java.lang.System.err.println(s"scenario 15: request failed at ${ms()}ms: $e")), _ => ZIO.unit)
+        .onInterrupt(ZIO.succeed(java.lang.System.err.println(s"scenario 15: request interrupted at ${ms()}ms")))
+      ZIO.collectAllParDiscard(List.fill(5)(timed)).ignore.run
+      ZIO.succeed(java.lang.System.err.println(s"scenario 15: group done at ${ms()}ms (JVM: ${java.lang.management.ManagementFactory.getRuntimeMXBean.getInputArguments}, cores ${java.lang.Runtime.getRuntime.availableProcessors})")).run
       Client.batched(Request.get(scenarioUrl(15) + s"?result=$id")).flatMap(_.body.asString).run
 
   def scenarios(scenarioUrl: Int => String) = Seq(

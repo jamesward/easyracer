@@ -17,3 +17,8 @@ libraryDependencies ++= Seq(
 
 // a stable path for the launcher: universal/stage/bin/scala-zio
 Universal / target := baseDirectory.value / "universal"
+
+// Each run is a short-lived process that handles one scenario. With the JIT's optimizing tier (C2) on, its compiler
+// threads compete with the scenario on a small machine, and scenario 15's 500ms cancellation window was missed on
+// CI's 4-core runners. The quick tier (C1) alone compiles fast enough for a run this short.
+Universal / javaOptions += "-J-XX:TieredStopAtLevel=1"

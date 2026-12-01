@@ -4,16 +4,16 @@ synopsis: "Cohttp Lwt based code for easyracer"
 maintainer: ["James Ward"]
 authors: ["Puneeth Chaganti"]
 homepage: "https://github.com/jamesward/easyracer"
-doc: "https://url/to/documentation"
 bug-reports: "https://github.com/jamesward/easyracer/issues"
 depends: [
-  "ocaml"
+  "ocaml" {>= "5.1"}
   "dune" {>= "3.12"}
   "conf-libev"
-  "cohttp-lwt"
-  "cohttp-lwt-unix"
-  "digestif"
-  "alcotest" {with-test}
+  "lwt" {= "6.1.3"}
+  "cohttp-lwt-unix" {= "6.3.0"}
+  "cohttp-lwt" {= "6.3.0"}
+  "cohttp" {= "6.3.0"}
+  "uri"
   "odoc" {with-doc}
 ]
 build: [
