@@ -22,8 +22,19 @@ class Run {
 
 clients = new Mapping<String, Run> {
   ["dotnet"] = new {
-    steps = GitHubAction.Dotnet.testSteps(null, "3.1.x", "./dotnet/EasyRacer.Tests")
+    steps {
+      GitHubAction.stepCheckout
+      new {
+        uses = "actions/setup-dotnet@v5"
+        with {
+          ["dotnet-version"] = "8.0.x"
+        }
+      }
+    }
+    build = "dotnet publish EasyRacer -c Release -o out"
+    run = "dotnet out/EasyRacer.dll"
   }
+
 
   ["elixir-async"] = new {
     steps {
@@ -122,9 +133,7 @@ clients = new Mapping<String, Run> {
 
   ["jruby-concurrent"] = new {
     steps {
-      new {
-        uses = "actions/checkout@v5"
-      }
+      GitHubAction.stepCheckout
       new {
         uses = "actions/setup-java@v5"
         with {
@@ -132,18 +141,17 @@ clients = new Mapping<String, Run> {
           ["java-version"] = "25"
         }
       }
-      // also installs the gems
       new {
         uses = "ruby/setup-ruby@v1"
         with {
-          ["ruby-version"] = "jruby"
-          ["bundler-cache"] = "true"
-          ["working-directory"] = "jruby-concurrent"
+          ["ruby-version"] = "jruby-10.1.3.0"
         }
       }
     }
+    build = "bundle config set --local path vendor/bundle && bundle install"
     run = "jruby src/main/ruby/main.rb"
   }
+
 
   ["java-rxjava"] = new {
     steps {
@@ -226,8 +234,18 @@ clients = new Mapping<String, Run> {
   }
 
   ["javascript-stdlib"] = new {
-    steps = GitHubAction.Node.testSteps(null, null, "javascript-stdlib/package-lock.json", "javascript-stdlib/package.json")
+    steps {
+      GitHubAction.stepCheckout
+      new {
+        uses = "actions/setup-node@v6"
+        with {
+          ["node-version-file"] = "javascript-stdlib/package.json"
+        }
+      }
+    }
+    run = #"sh -c 'ulimit -n "$(ulimit -Hn)"; exec node main.js "$@"' sh"#
   }
+
 
   ["kotlin-arrow"] = new {
     steps {
@@ -278,8 +296,21 @@ clients = new Mapping<String, Run> {
   }
 
   ["ocaml-cohttp-eio"] = new {
-    steps = GitHubAction.OCaml.testSteps(null, "5.1")
+    steps {
+      GitHubAction.stepCheckout
+      new {
+        name = "Set-up OCaml 5.1"
+        uses = "ocaml/setup-ocaml@v3"
+        with {
+          ["ocaml-compiler"] = "5.1"
+          ["dune-cache"] = "true"
+        }
+      }
+    }
+    build = "opam install . --deps-only -y && opam exec -- dune build"
+    run = "./_build/default/bin/main.exe"
   }
+
 
   ["ocaml-cohttp-lwt"] = new {
     steps = new {
@@ -319,8 +350,21 @@ clients = new Mapping<String, Run> {
   }
 
   ["python-aiohttp-taskgroup"] = new {
-    steps = GitHubAction.Nix.runSteps("pytest")
+    steps {
+      GitHubAction.stepCheckout
+      new {
+        uses = "cachix/install-nix-action@v31"
+        with {
+          ["nix_path"] = "nixpkgs=channel:nixpkgs-unstable"
+          ["github_access_token"] = "${{ secrets.GITHUB_TOKEN }}"
+        }
+      }
+    }
+    // fetch the nix-shell dependencies before the scenarios' timeouts start
+    build = "nix-shell --run true"
+    run = #"sh -c 'ulimit -n "$(ulimit -Hn)"; exec nix-shell --run "python main.py $1 $2"' sh"#
   }
+
 
   ["python-httpx-asyncio"] = new {
     steps {
@@ -379,11 +423,11 @@ clients = new Mapping<String, Run> {
       new {
         run = "rustup update"
       }
-      new {
-        run = "cargo test"
-      }
     }
+    build = "cargo build --release"
+    run = "./target/release/rust_futures"
   }
+
 
   ["rust-tokio"] = new {
     steps {

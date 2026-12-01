@@ -4,16 +4,15 @@ synopsis: "Cohttp Eio based code for easyracer"
 maintainer: ["James Ward"]
 authors: ["Puneeth Chaganti"]
 homepage: "https://github.com/jamesward/easyracer"
-doc: "https://url/to/documentation"
 bug-reports: "https://github.com/jamesward/easyracer/issues"
 depends: [
-  "ocaml"
+  "ocaml" {>= "5.1"}
   "dune" {>= "3.12"}
-  "eio" {>= "1.0"}
-  "eio_main"
-  "cohttp-eio"
-  "digestif"
-  "alcotest" {with-test}
+  "eio" {= "1.2"}
+  "eio_main" {= "1.2"}
+  "cohttp-eio" {= "6.3.0"}
+  "http"
+  "uri"
   "odoc" {with-doc}
 ]
 build: [
