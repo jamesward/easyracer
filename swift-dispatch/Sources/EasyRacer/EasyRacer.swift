@@ -136,23 +136,16 @@ public struct EasyRacer {
     
     func scenario3(scenarioHandler: @escaping @Sendable (String?) -> Void) {
         let url: URL = baseURL.appendingPathComponent("3")
-        // Ideally, we'd use a single URLSession configured to handle 10k connections.
-        // This doesn't seem to work - observed from the scenario server, it'll create
-        // ~110 connections, and then stall.
-        // URLSession is close-sourced, so it's hard to tell what is going on.
-        //            let urlSession: URLSession = URLSession(
-        //                configuration: {
-        //                    let urlSessionCfg = URLSessionConfiguration.ephemeral
-        //                    urlSessionCfg.httpMaximumConnectionsPerHost = 10_000
-        //                    return urlSessionCfg
-        //                }(),
-        //                delegate: nil,
-        //                delegateQueue: {
-        //                    let opQueue: OperationQueue = OperationQueue()
-        //                    opQueue.maxConcurrentOperationCount = 10_000
-        //                    return opQueue
-        //                }()
-        //            )
+        // On Linux, FoundationNetworking runs the networking of every URLSession in the process on one
+        // shared serial queue, and URLSessionTask.resume() waits (sync) for that queue. While a request
+        // waits for its response, its socket keeps firing write-ready events on that queue (the socket's
+        // write source, created while connecting, isn't removed when libcurl only waits to read), so the
+        // queue gets busier with every connection opened.
+        // - One URLSession per request: each session's events go through its own queue, which the shared
+        //   queue serves in turn with the others. With a single session, its queue is never empty, and
+        //   the work that opens new connections waits behind it for many seconds.
+        // - Resume from many queues at once: each resume waits for its turn on the shared queue, so
+        //   resuming one task at a time (or one per core) opens only a few connections per pass.
         let urlSessionCfg = URLSessionConfiguration.ephemeral
         urlSessionCfg.timeoutIntervalForRequest = 900 // Seems to be required for GitHub Action environment
         let allRequestsGroup: DispatchGroup = DispatchGroup()
@@ -161,21 +154,10 @@ public struct EasyRacer {
         let resultLock: NSLock = NSLock()
         expectedResponsesGroup.enter() // Expecting one response
         
-        // Creating sessions concurrently, as creating 10,000 sessions one by one is slow on Linux
-        var optionalURLSessions: [URLSession?] = Array(repeating: nil, count: 10_000)
-        let urlSessionsLock: NSLock = NSLock()
-        DispatchQueue.concurrentPerform(iterations: optionalURLSessions.count) { idx in
-            let urlSession: URLSession = URLSession(configuration: urlSessionCfg)
-            urlSessionsLock.lock()
-            defer { urlSessionsLock.unlock() }
-            optionalURLSessions[idx] = urlSession
-        }
-        let urlSessions: [URLSession] = optionalURLSessions.compactMap { $0 }
-        
-        // Set up HTTP requests without executing
-        let dataTasks: [URLSessionDataTask] = urlSessions
-            .map { urlSession in
-                urlSession.bodyTextTask(with: url) { bodyText in
+        // Set up HTTP requests without executing, each in its own URLSession
+        let dataTasks: [URLSessionDataTask] = (1...10_000)
+            .map { _ in
+                URLSession(configuration: urlSessionCfg).bodyTextTask(with: url) { bodyText in
                     if case let .success(text) = bodyText {
                         resultLock.lock()
                         defer { resultLock.unlock() }
@@ -190,12 +172,19 @@ public struct EasyRacer {
             }
         
         // Executing requests, adding them to the DispatchGroup
-        // Resuming concurrently, as resuming 10,000 tasks one by one is very slow on Linux
         for _ in dataTasks {
             allRequestsGroup.enter()
         }
-        DispatchQueue.concurrentPerform(iterations: dataTasks.count) { idx in
-            dataTasks[idx].resume()
+        // Each resumer is a serial queue, so each gets its own thread while it waits in resume().
+        // 100 stays well below libdispatch's limit of 255 threads for these queues: URLSession's shared
+        // queue runs on the same threads, and with too many resumers waiting, nothing is left to run it.
+        let resumerCount: Int = 100
+        for resumer in 0..<resumerCount {
+            DispatchQueue(label: "scenario3.resumer.\(resumer)").async {
+                for idx in stride(from: resumer, to: dataTasks.count, by: resumerCount) {
+                    dataTasks[idx].resume() // No-op if the task was already cancelled
+                }
+            }
         }
         
         // Got what we wanted, cancel remaining requests
