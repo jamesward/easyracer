@@ -575,8 +575,27 @@ let () =
       let result =
         try
           Eio_main.run @@ fun env ->
-          (* the HTTP client, without HTTPS *)
-          let client = Cohttp_eio.Client.make ~https:None (Eio.Stdenv.net env) in
+          (* the HTTP client, without HTTPS. Cohttp_eio.Client.make connects
+             only to the first address the host resolves to, and "localhost"
+             is often ::1 first while the server only listens on 127.0.0.1;
+             this client tries each address in turn. *)
+          let net = Eio.Stdenv.net env in
+          let client =
+            Cohttp_eio.Client.make_generic (fun ~sw uri ->
+                let host = Option.get (Uri.host uri) in
+                let service =
+                  string_of_int (Option.value (Uri.port uri) ~default:80)
+                in
+                let rec connect = function
+                  | [] -> failwith ("no address to connect to for " ^ host)
+                  | [ addr ] -> Eio.Net.connect ~sw net addr
+                  | addr :: rest -> (
+                      try Eio.Net.connect ~sw net addr
+                      with Eio.Io (Eio.Net.E (Connection_failure _), _) ->
+                        connect rest)
+                in
+                connect (Eio.Net.getaddrinfo_stream ~service net host))
+          in
           scenarios.(number - 1) env client (scenario_url base_url number)
         with e ->
           prerr_endline ("scenario failed: " ^ Printexc.to_string e);
