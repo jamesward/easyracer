@@ -1,208 +1,437 @@
-import httpx
 import asyncio
+import ssl
+import sys
+import uuid
+from typing import Any, Awaitable, Callable
+
+import httpx
+
+from scenario10 import scenario10
 
 
-def url(port: int, scenario: int):
-    return f'http://localhost:{port}/{scenario}'
+# Each scenario is a standalone example: the code it needs, including its race, is inside its function and isn't
+# shared with the other scenarios. The entry point creates the HTTP client and passes it in.
 
 
-# Note: Request creation code is intentionally not shared across scenarios
+async def scenario1(client: httpx.AsyncClient, url: str) -> str:
+    async def req() -> str:
+        response = await client.get(url)
+        if response.status_code != 200:
+            raise Exception(f"status {response.status_code}")
+        return response.text
+
+    # the first racer to succeed wins, and the others are cancelled and awaited, so they've stopped when it returns
+    async def race(*racers: Awaitable[str]) -> str:
+        tasks = [asyncio.create_task(racer) for racer in racers]
+        try:
+            for next_done in asyncio.as_completed(tasks):
+                try:
+                    return await next_done
+                except Exception as e:
+                    print(f"racer lost: {e!r}", file=sys.stderr)
+            raise Exception("all racers failed")
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    return await race(req(), req())
 
 
-async def scenario1(port: int):
-    async with httpx.AsyncClient() as client:
-        async def req():
-            response = await client.get(url(port, 1))
+async def scenario2(client: httpx.AsyncClient, url: str) -> str:
+    async def req() -> str:
+        response = await client.get(url)
+        if response.status_code != 200:
+            raise Exception(f"status {response.status_code}")
+        return response.text
+
+    # a racer whose connection fails raises, which makes it a loser
+    async def race(*racers: Awaitable[str]) -> str:
+        tasks = [asyncio.create_task(racer) for racer in racers]
+        try:
+            for next_done in asyncio.as_completed(tasks):
+                try:
+                    return await next_done
+                except Exception as e:
+                    print(f"racer lost: {e!r}", file=sys.stderr)
+            raise Exception("all racers failed")
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    return await race(req(), req())
+
+
+async def scenario3(client: httpx.AsyncClient, url: str) -> str:
+    # httpx's connection pool does work proportional to its number of queued requests for each request, which is too
+    # slow for 10,000 of them, so each request has its own client and its own pool, configured like the shared client
+    ssl_context = ssl.create_default_context()
+
+    async def req() -> str:
+        async with httpx.AsyncClient(timeout=None, verify=ssl_context) as own_client:
+            response = await own_client.get(url)
+            if response.status_code != 200:
+                raise Exception(f"status {response.status_code}")
             return response.text
 
-        req1 = asyncio.create_task(req())
-        req2 = asyncio.create_task(req())
-        reqs = [req1, req2]
-        done, pending = await asyncio.wait(reqs, return_when=asyncio.FIRST_COMPLETED)
-        for task in pending:
-            task.cancel()
-        return await list(done)[0]
+    async def race(*racers: Awaitable[str]) -> str:
+        tasks = [asyncio.create_task(racer) for racer in racers]
+        try:
+            for next_done in asyncio.as_completed(tasks):
+                try:
+                    return await next_done
+                except Exception as e:
+                    print(f"racer lost: {e!r}", file=sys.stderr)
+            raise Exception("all racers failed")
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    return await race(*[req() for _ in range(10_000)])
 
 
-async def scenario2(port: int):
-    async with httpx.AsyncClient() as client:
-        async def req():
-            response = await client.get(url(port, 2))
-            return response.text
+async def scenario4(client: httpx.AsyncClient, url: str) -> str:
+    async def req() -> str:
+        response = await client.get(url)
+        if response.status_code != 200:
+            raise Exception(f"status {response.status_code}")
+        return response.text
 
-        req1 = asyncio.create_task(req())
-        req2 = asyncio.create_task(req())
-        reqs = [req1, req2]
-        for coro in asyncio.as_completed(reqs):
-            try:
-                result = await coro
+    # the timeout cancels the request, and its TimeoutError makes the racer a loser
+    async def req_with_timeout() -> str:
+        async with asyncio.timeout(1):
+            return await req()
 
-                for req in reqs:
-                    req.cancel()
+    async def race(*racers: Awaitable[str]) -> str:
+        tasks = [asyncio.create_task(racer) for racer in racers]
+        try:
+            for next_done in asyncio.as_completed(tasks):
+                try:
+                    return await next_done
+                except Exception as e:
+                    print(f"racer lost: {e!r}", file=sys.stderr)
+            raise Exception("all racers failed")
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
-                return result
-            except httpx.RemoteProtocolError:
-                pass
-
-
-# currently not working
-async def scenario3(port: int):
-    limits = httpx.Limits(max_connections=None)
-    async with httpx.AsyncClient(limits=limits) as client:
-        async def req():
-            response = await client.get(url(port, 3))
-            return response.text
-
-        reqs = [asyncio.create_task(req()) for _ in range(10_000)]
-        for coro in asyncio.as_completed(reqs):
-            try:
-                result = await coro
-
-                for req in reqs:
-                    req.cancel()
-
-                return result
-            except httpx.RemoteProtocolError:
-                pass
+    return await race(req_with_timeout(), req())
 
 
-# # currently not working
-# async def scenario4(port: int):
-#     async with aiohttp.ClientSession() as session:
-#         async def req():
-#             async with session.get(url(port, 4)) as response:
-#                 return await response.text()
-#
-#         req1 = asyncio.create_task(req())
-#         req2 = asyncio.wait_for(asyncio.create_task(req()), timeout=1)
-#         reqs = [req1, req2]
-#
-#         done, pending = await asyncio.wait(reqs, return_when=asyncio.FIRST_COMPLETED)
-#         for task in pending:
-#             task.cancel()
-#         return await list(done)[0]
-#
-#
-# # note: this does not cancel any other losers
-# async def scenario5(port: int):
-#     async with aiohttp.ClientSession() as session:
-#         async def req():
-#             async with session.get(url(port, 5)) as response:
-#                 if response.status != 200:
-#                     raise Exception("invalid response")
-#                 return await response.text()
-#
-#         req1 = asyncio.create_task(req())
-#         req2 = asyncio.create_task(req())
-#         results = await asyncio.gather(req1, req2, return_exceptions=True)
-#
-#         for result in results:
-#             if not isinstance(result, Exception):
-#                 return result
-#
-#
-# async def scenario6(port: int):
-#     async with aiohttp.ClientSession() as session:
-#         async def req():
-#             async with session.get(url(port, 6)) as response:
-#                 if response.status != 200:
-#                     raise ValueError("invalid response")
-#                 return await response.text()
-#
-#         req1 = asyncio.create_task(req())
-#         req2 = asyncio.create_task(req())
-#         req3 = asyncio.create_task(req())
-#         reqs = [req1, req2, req3]
-#
-#         for coro in asyncio.as_completed(reqs):
-#             try:
-#                 result = await coro
-#
-#                 for req in reqs:
-#                     req.cancel()
-#
-#                 return result
-#             except ValueError:
-#                 pass
-#
-#
-# async def scenario7(port: int):
-#     async with aiohttp.ClientSession() as session:
-#         async def req():
-#             async with session.get(url(port, 7)) as response:
-#                 return await response.text()
-#
-#         async def hedge():
-#             await asyncio.sleep(3)
-#             return await req()
-#
-#         req1 = asyncio.create_task(req())
-#         req2 = asyncio.create_task(hedge())
-#         reqs = [req1, req2]
-#         done, pending = await asyncio.wait(reqs, return_when=asyncio.FIRST_COMPLETED)
-#         for task in pending:
-#             task.cancel()
-#         return await list(done)[0]
-#
-#
-# # currently not working
-# async def scenario8(port: int):
-#     async with aiohttp.ClientSession() as session:
-#         raise NotImplementedError
-#
-#
-# async def scenario9(port: int):
-#     async with aiohttp.ClientSession() as session:
-#         async def req():
-#             resp = await session.get(url(port, 9))
-#             from datetime import datetime
-#             now = datetime.now()
-#             return now, resp
-#
-#         reqs = [asyncio.create_task(req()) for _ in range(10)]
-#         (done, _) = await asyncio.wait(reqs, return_when=asyncio.ALL_COMPLETED)
-#         valid = list(filter(lambda task: task.result()[1].status == 200, done))
-#
-#         async def text(task):
-#             return task.result()[0], await task.result()[1].text()
-#
-#         letters = [await text(task) for task in valid]
-#
-#         ordered = sorted(letters, key=lambda time_and_letter: time_and_letter[0])
-#
-#         import functools
-#
-#         return functools.reduce(lambda acc, time_and_letter: acc + time_and_letter[1], ordered, "")
+async def scenario5(client: httpx.AsyncClient, url: str) -> str:
+    # a non-200 response raises, which makes the racer a loser
+    async def req() -> str:
+        response = await client.get(url)
+        if response.status_code != 200:
+            raise Exception(f"status {response.status_code}")
+        return response.text
+
+    async def race(*racers: Awaitable[str]) -> str:
+        tasks = [asyncio.create_task(racer) for racer in racers]
+        try:
+            for next_done in asyncio.as_completed(tasks):
+                try:
+                    return await next_done
+                except Exception as e:
+                    print(f"racer lost: {e!r}", file=sys.stderr)
+            raise Exception("all racers failed")
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    return await race(req(), req())
 
 
-async def main():
-    result1 = await scenario1(8080)
-    print(result1)
+async def scenario6(client: httpx.AsyncClient, url: str) -> str:
+    async def req() -> str:
+        response = await client.get(url)
+        if response.status_code != 200:
+            raise Exception(f"status {response.status_code}")
+        return response.text
 
-    result2 = await scenario2(8080)
-    print(result2)
+    async def race(*racers: Awaitable[str]) -> str:
+        tasks = [asyncio.create_task(racer) for racer in racers]
+        try:
+            for next_done in asyncio.as_completed(tasks):
+                try:
+                    return await next_done
+                except Exception as e:
+                    print(f"racer lost: {e!r}", file=sys.stderr)
+            raise Exception("all racers failed")
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
-    # result3 = await scenario3(8080)
-    # print(result3)
+    return await race(req(), req(), req())
 
-    # result4 = await scenario4(8080)
-    # print(result4)
-    #
-    # result5 = await scenario5(8080)
-    # print(result5)
-    #
-    # result6 = await scenario6(8080)
-    # print(result6)
-    #
-    # result7 = await scenario7(8080)
-    # print(result7)
-    #
-    # result8 = await scenario8(8080)
-    # print(result8)
-    #
-    # result9 = await scenario9(8080)
-    # print(result9)
+
+async def scenario7(client: httpx.AsyncClient, url: str) -> str:
+    async def req() -> str:
+        response = await client.get(url)
+        if response.status_code != 200:
+            raise Exception(f"status {response.status_code}")
+        return response.text
+
+    async def hedge() -> str:
+        await asyncio.sleep(3)
+        return await req()
+
+    async def race(*racers: Awaitable[str]) -> str:
+        tasks = [asyncio.create_task(racer) for racer in racers]
+        try:
+            for next_done in asyncio.as_completed(tasks):
+                try:
+                    return await next_done
+                except Exception as e:
+                    print(f"racer lost: {e!r}", file=sys.stderr)
+            raise Exception("all racers failed")
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    return await race(req(), hedge())
+
+
+async def scenario8(client: httpx.AsyncClient, url: str) -> str:
+    async def req(query: str) -> str:
+        response = await client.get(f"{url}?{query}")
+        if response.status_code != 200:
+            raise Exception(f"{query}: status {response.status_code}")
+        return response.text
+
+    # the resource is closed however the use ends, including when the racer is cancelled
+    async def use_resource() -> str:
+        resource_id = await req("open")
+        try:
+            return await req(f"use={resource_id}")
+        finally:
+            await req(f"close={resource_id}")
+
+    async def race(*racers: Awaitable[str]) -> str:
+        tasks = [asyncio.create_task(racer) for racer in racers]
+        try:
+            for next_done in asyncio.as_completed(tasks):
+                try:
+                    return await next_done
+                except Exception as e:
+                    print(f"racer lost: {e!r}", file=sys.stderr)
+            raise Exception("all racers failed")
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    return await race(use_resource(), use_resource())
+
+
+async def scenario9(client: httpx.AsyncClient, url: str) -> str:
+    parts: list[str] = []
+
+    # each 200 response's body is added when it arrives, so the parts are in the order they responded
+    async def req() -> None:
+        response = await client.get(url)
+        if response.status_code == 200:
+            parts.append(response.text)
+        else:
+            print(f"discarded status {response.status_code}", file=sys.stderr)
+
+    async with asyncio.TaskGroup() as tg:
+        for _ in range(10):
+            tg.create_task(req())
+
+    return "".join(parts)
+
+
+async def scenario11(client: httpx.AsyncClient, url: str) -> str:
+    async def req() -> str:
+        response = await client.get(url)
+        if response.status_code != 200:
+            raise Exception(f"status {response.status_code}")
+        return response.text
+
+    # when every racer fails, the race raises, so an inner race that fails is a loser of the outer race
+    async def race(*racers: Awaitable[str]) -> str:
+        tasks = [asyncio.create_task(racer) for racer in racers]
+        try:
+            for next_done in asyncio.as_completed(tasks):
+                try:
+                    return await next_done
+                except Exception as e:
+                    print(f"racer lost: {e!r}", file=sys.stderr)
+            raise Exception("all racers failed")
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    return await race(req(), race(req(), req()))
+
+
+async def scenario12(client: httpx.AsyncClient, url: str) -> str:
+    racer_id = uuid.uuid4()
+
+    async def req(query: str) -> str:
+        response = await client.get(f"{url}?{query}")
+        if response.status_code != 200:
+            raise Exception(f"{query}: status {response.status_code}")
+        return response.text
+
+    # retries after the Retry-After delay; cancelling it while it sleeps stops it before the next attempt, and its
+    # cleanup makes the release request, so it has stopped only once the release response has arrived
+    async def retrying_racer() -> str:
+        try:
+            while True:
+                response = await client.get(f"{url}?attempt={racer_id}")
+                if response.status_code == 200:
+                    return response.text
+                elif response.status_code == 503 and "Retry-After" in response.headers:
+                    await asyncio.sleep(float(response.headers["Retry-After"]))
+                else:
+                    raise Exception(f"attempt: status {response.status_code}")
+        finally:
+            await req(f"release={racer_id}")
+
+    async def plain_racer() -> str:
+        return await req(str(racer_id))
+
+    # the losers are cancelled and awaited, so the race returns after the loser's cleanup has finished
+    async def race(*racers: Awaitable[str]) -> str:
+        tasks = [asyncio.create_task(racer) for racer in racers]
+        try:
+            for next_done in asyncio.as_completed(tasks):
+                try:
+                    return await next_done
+                except Exception as e:
+                    print(f"racer lost: {e!r}", file=sys.stderr)
+            raise Exception("all racers failed")
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    await race(retrying_racer(), plain_racer())
+    return await req(f"after={racer_id}")
+
+
+async def scenario13(client: httpx.AsyncClient, url: str) -> str:
+    request_id = uuid.uuid4()
+    open_requests = asyncio.Semaphore(10)
+
+    async def req(query: str) -> str:
+        response = await client.get(f"{url}?{query}")
+        if response.status_code != 200:
+            raise Exception(f"{query}: status {response.status_code}")
+        return response.text
+
+    # at most 10 requests hold the semaphore, and the next one starts as soon as one releases it
+    async def limited_req() -> None:
+        async with open_requests:
+            await req(str(request_id))
+
+    async with asyncio.TaskGroup() as tg:
+        for _ in range(200):
+            tg.create_task(limited_req())
+
+    return await req(f"result={request_id}")
+
+
+async def scenario14(client: httpx.AsyncClient, url: str) -> str:
+    request_id = uuid.uuid4()
+    open_requests = asyncio.Semaphore(10)
+
+    async def req(query: str) -> str:
+        response = await client.get(f"{url}?{query}")
+        if response.status_code != 200:
+            raise Exception(f"{query}: status {response.status_code}")
+        return response.text
+
+    # the timeout cancels the request, which closes its connection, before the item is requested again,
+    # and the item holds its place in the semaphore until it has a 200 response
+    async def item_req(item: int) -> None:
+        async with open_requests:
+            while True:
+                try:
+                    async with asyncio.timeout(1):
+                        await req(f"{request_id}={item}")
+                    return
+                except TimeoutError:
+                    print(f"item {item} timed out, retrying", file=sys.stderr)
+
+    async with asyncio.TaskGroup() as tg:
+        for item in range(100):
+            tg.create_task(item_req(item))
+
+    return await req(f"result={request_id}")
+
+
+async def scenario15(client: httpx.AsyncClient, url: str) -> str:
+    request_id = uuid.uuid4()
+
+    async def req(query: str) -> str:
+        response = await client.get(f"{url}?{query}")
+        if response.status_code != 200:
+            raise Exception(f"{query}: status {response.status_code}")
+        return response.text
+
+    # the first failure cancels the task group's other tasks, and the group raises it once they've all stopped
+    try:
+        async with asyncio.TaskGroup() as tg:
+            for _ in range(5):
+                tg.create_task(req(str(request_id)))
+    except* Exception as eg:
+        print(f"the group failed: {eg.exceptions!r}", file=sys.stderr)
+
+    return await req(f"result={request_id}")
+
+
+scenarios: list[Callable[[httpx.AsyncClient, str], Awaitable[Any]]] = [
+    scenario1,
+    scenario2,
+    scenario3,
+    scenario4,
+    scenario5,
+    scenario6,
+    scenario7,
+    scenario8,
+    scenario9,
+    scenario10,
+    scenario11,
+    scenario12,
+    scenario13,
+    scenario14,
+    scenario15,
+]
+
+
+def new_client() -> httpx.AsyncClient:
+    # no request timeouts (the scenarios set their own) and no limit on concurrent connections
+    return httpx.AsyncClient(timeout=None, limits=httpx.Limits(max_connections=None))
+
+
+async def run_one(number: int, base_url: str) -> str:
+    async with new_client() as client:
+        return await scenarios[number - 1](client, f"{base_url.rstrip('/')}/{number}")
+
+
+async def run_all() -> None:
+    for number in range(1, len(scenarios) + 1):
+        async with new_client() as client:
+            print(f"scenario{number}: {await scenarios[number - 1](client, f'http://localhost:8080/{number}')}")
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    # With no arguments, runs all scenarios against http://localhost:8080
+    if len(sys.argv) == 1:
+        asyncio.run(run_all())
+    # With a scenario number and a base URL, runs that scenario and prints its result
+    elif len(sys.argv) == 3 and sys.argv[1].isdigit() and 1 <= int(sys.argv[1]) <= len(scenarios):
+        print(asyncio.run(run_one(int(sys.argv[1]), sys.argv[2])), flush=True)
+    else:
+        print(f"usage: {sys.argv[0]} [<scenario 1-{len(scenarios)}> <base url>]", file=sys.stderr)
+        sys.exit(2)

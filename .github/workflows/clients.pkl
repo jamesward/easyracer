@@ -293,7 +293,19 @@ clients = new Mapping<String, Run> {
   }
 
   ["python-aiohttp"] = new {
-    steps = GitHubAction.Nix.runSteps("pytest")
+    steps {
+      GitHubAction.stepCheckout
+      new {
+        uses = "cachix/install-nix-action@v31"
+        with {
+          ["nix_path"] = "nixpkgs=channel:nixpkgs-unstable"
+          ["github_access_token"] = "${{ secrets.GITHUB_TOKEN }}"
+        }
+      }
+    }
+    // fetch the nix-shell dependencies before the scenarios' timeouts start
+    build = "nix-shell --run true"
+    run = #"sh -c 'ulimit -n 16000; exec nix-shell --run "python main.py $1 $2"' sh"#
   }
 
   ["python-aiohttp-taskgroup"] = new {
@@ -301,11 +313,35 @@ clients = new Mapping<String, Run> {
   }
 
   ["python-httpx-asyncio"] = new {
-    steps = GitHubAction.Python.testSteps(null, null)
+    steps {
+      GitHubAction.stepCheckout
+      new {
+        uses = "cachix/install-nix-action@v31"
+        with {
+          ["nix_path"] = "nixpkgs=channel:nixpkgs-unstable"
+          ["github_access_token"] = "${{ secrets.GITHUB_TOKEN }}"
+        }
+      }
+    }
+    // fetch the nix-shell dependencies before the scenarios' timeouts start
+    build = "nix-shell --run true"
+    run = #"sh -c 'ulimit -n 16000; exec nix-shell --run "python main.py $1 $2"' sh"#
   }
 
   ["python-httpx-trio"] = new {
-    steps = GitHubAction.Nix.runSteps("pytest")
+    steps {
+      GitHubAction.stepCheckout
+      new {
+        uses = "cachix/install-nix-action@v31"
+        with {
+          ["nix_path"] = "nixpkgs=channel:nixpkgs-unstable"
+          ["github_access_token"] = "${{ secrets.GITHUB_TOKEN }}"
+        }
+      }
+    }
+    // fetch the nix-shell dependencies before the scenarios' timeouts start
+    build = "nix-shell --run true"
+    run = #"sh -c 'ulimit -n 16000; exec nix-shell --run "python main.py $1 $2"' sh"#
   }
 
   ["python-rxpy"] = new {
@@ -359,7 +395,8 @@ clients = new Mapping<String, Run> {
         uses = "sbt/setup-sbt@v1"
       }
     }
-    build = "sbt stage"
+    // --server: run sbt in this process; the thin client sometimes gives up waiting for its background server on CI
+    build = "sbt --server stage"
     run = "universal/stage/bin/scala-pekko"
   }
 
@@ -371,7 +408,8 @@ clients = new Mapping<String, Run> {
         uses = "sbt/setup-sbt@v1"
       }
     }
-    build = "sbt stage"
+    // --server: run sbt in this process; the thin client sometimes gives up waiting for its background server on CI
+    build = "sbt --server stage"
     run = "universal/stage/bin/scala-ce3"
   }
 
@@ -383,7 +421,8 @@ clients = new Mapping<String, Run> {
         uses = "sbt/setup-sbt@v1"
       }
     }
-    build = "sbt stage"
+    // --server: run sbt in this process; the thin client sometimes gives up waiting for its background server on CI
+    build = "sbt --server stage"
     run = "universal/stage/bin/scala-gears"
   }
 
@@ -395,7 +434,8 @@ clients = new Mapping<String, Run> {
         uses = "sbt/setup-sbt@v1"
       }
     }
-    build = "sbt stage"
+    // --server: run sbt in this process; the thin client sometimes gives up waiting for its background server on CI
+    build = "sbt --server stage"
     run = "universal/stage/bin/scala-kyo"
   }
 
@@ -407,7 +447,8 @@ clients = new Mapping<String, Run> {
         uses = "sbt/setup-sbt@v1"
       }
     }
-    build = "sbt stage"
+    // --server: run sbt in this process; the thin client sometimes gives up waiting for its background server on CI
+    build = "sbt --server stage"
     run = "universal/stage/bin/scala-ox"
   }
 
@@ -419,7 +460,8 @@ clients = new Mapping<String, Run> {
         uses = "sbt/setup-sbt@v1"
       }
     }
-    build = "sbt stage"
+    // --server: run sbt in this process; the thin client sometimes gives up waiting for its background server on CI
+    build = "sbt --server stage"
     run = "universal/stage/bin/scala-soundness"
   }
 
@@ -431,7 +473,8 @@ clients = new Mapping<String, Run> {
         uses = "sbt/setup-sbt@v1"
       }
     }
-    build = "sbt stage"
+    // --server: run sbt in this process; the thin client sometimes gives up waiting for its background server on CI
+    build = "sbt --server stage"
     run = "universal/stage/bin/scala-zio"
   }
 

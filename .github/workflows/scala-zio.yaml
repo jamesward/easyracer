@@ -33,7 +33,7 @@ jobs:
         cache: sbt
     - uses: sbt/setup-sbt@v1
     - name: Build
-      run: sbt stage
+      run: sbt --server stage
     - name: Verify scenarios
       run: ../.github/scripts/verify.sh universal/stage/bin/scala-zio
     defaults:
