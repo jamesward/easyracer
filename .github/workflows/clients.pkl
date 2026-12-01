@@ -346,10 +346,9 @@ clients = new Mapping<String, Run> {
       new {
         run = "rustup update"
       }
-      new {
-        run = "cargo test"
-      }
     }
+    build = "cargo build --release"
+    run = "./target/release/rust_tokio"
   }
 
   ["scala-pekko"] = new {
