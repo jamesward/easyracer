@@ -14,6 +14,10 @@
 #   EASYRACER_SEED       seed for the server (default: random); set it to empty for the default answer "right"
 #   EASYRACER_TIMEOUT    seconds allowed per scenario (default: 60)
 #   EASYRACER_SCENARIOS  scenarios to run (default: "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15")
+#   EASYRACER_SERVER_HOST
+#                        the host where the server's published port is reachable, when it isn't localhost (for example
+#                        a Docker network's gateway, from inside a container that uses the daemon's socket). The port is
+#                        then published on every interface, and the client isn't run in a container.
 #   EASYRACER_CLIENT_IN_CONTAINER
 #                        1 to run the client in a container on the same Docker network as the server, 0 not to
 #                        (default: 1 with rootless Docker, whose port forwarding can't handle scenario 3's
@@ -27,7 +31,7 @@
 set -uo pipefail
 
 if [ $# -eq 0 ]; then
-  sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 fi
 
@@ -36,6 +40,12 @@ seed=${EASYRACER_SEED-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')}
 per_scenario_timeout=${EASYRACER_TIMEOUT:-60}
 scenarios=${EASYRACER_SCENARIOS:-1 2 3 4 5 6 7 8 9 10 11 12 13 14 15}
 
+server_host=${EASYRACER_SERVER_HOST:-}
+publish_address=127.0.0.1
+if [ -n "$server_host" ]; then
+  EASYRACER_CLIENT_IN_CONTAINER=0
+  publish_address=0.0.0.0
+fi
 if [ -z "${EASYRACER_CLIENT_IN_CONTAINER:-}" ]; then
   if docker info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless; then
     EASYRACER_CLIENT_IN_CONTAINER=1
@@ -85,7 +95,7 @@ else
   # retry, because rootless Docker can briefly keep a host port bound after a container stops
   started=
   for attempt in 1 2 3 4 5; do
-    docker run -d --rm --name "$name-server" -p 127.0.0.1::8080 -e EASYRACER_SEED="$seed" "$image" >/dev/null && started=1 && break
+    docker run -d --rm --name "$name-server" -p "$publish_address::8080" -e EASYRACER_SEED="$seed" "$image" >/dev/null && started=1 && break
     docker rm -f "$name-server" >/dev/null 2>&1
     sleep $((attempt * 2))
   done
@@ -94,7 +104,7 @@ else
     exit 1
   fi
   port=$(docker port "$name-server" 8080/tcp | head -n1 | sed 's/.*://')
-  url="http://localhost:$port"
+  url="http://${server_host:-localhost}:$port"
   client_prefix=()
 fi
 

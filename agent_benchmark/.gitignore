@@ -1,0 +1,11 @@
+target
+project/project
+project/target
+.bsp/
+/.idea
+# Agent Skills extracted by the build
+/.kiro/skills/
+# Eval output (transcripts, exported workspaces)
+/results/
+# Local secrets (sbt-dotenv)
+.env

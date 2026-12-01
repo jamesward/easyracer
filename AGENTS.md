@@ -1,10 +1,14 @@
 # AGENTS.md
 
-Easy Racer compares how languages and frameworks handle structured concurrency. Each top-level directory (e.g. `typescript-effect`, `scala-zio`) is an independent client that implements the 15 scenarios described in `README.md`. `scenario-server` is the server that validates them, published as the image `ghcr.io/jamesward/easyracer`.
+Easy Racer compares how languages and frameworks handle structured concurrency. Each top-level directory (e.g. `typescript-effect`, `scala-zio`) is an independent client that implements the 15 scenarios described in `RULES.md`. `scenario-server` is the server that validates them, published as the image `ghcr.io/jamesward/easyracer`.
 
 Clients are tested against that image. Migrated clients have `build` and `run` commands in `.github/workflows/clients.pkl` and are verified by `.github/scripts/verify.sh`, which starts the server with a random seed and checks all 15 scenarios; the others still use their own Testcontainers tests. CI is defined in `.github/workflows/<client>.yaml`, generated from `.github/workflows/clients.pkl`. A client directory may have its own `AGENTS.md` with client-specific instructions.
 
-Every client follows the "Client rules" in `README.md`: each scenario is a standalone example inside its own scenario function, and scenarios don't share code except URL assembly, the entry point, and a passed-in client or runtime. Read them before changing a client. `.factory/MAINTENANCE.md` is the scheduled routine that brings clients into line with them.
+Every client follows `RULES.md`: how a client is run, how its scenarios are structured (each scenario is a standalone example inside its own scenario function, and scenarios don't share code except URL assembly, the entry point, and a passed-in client or runtime), what counts as correct, and how it's verified. Read them before changing a client. `.factory/MAINTENANCE.md` is the scheduled routine that brings clients into line with them.
+
+Each client's language, toolchain and library versions appear in its build files, its entry in `.github/workflows/clients.pkl`, and its benchmark template (`.template/Dockerfile` and `.template/AGENTS.md`, used by `agent_benchmark`). Keep them in agreement: when you change a version in one, change it in the others in the same commit. The build files are the source of truth; Dependabot updates only them, and the maintenance routine brings the rest into line.
+
+A client whose CI fails on the default branch has one open issue titled `CI failing: <client>`, labeled `maintenance`, with the failing run, when it started failing, the failing scenarios with verify.sh's output, and what's known about the cause. Open or update it when you find a failing client, and close it when the client passes again.
 
 The "Clients" table in `README.md` is sorted by client name (the link text in the Source column, ignoring case). Keep it in that order when adding or renaming a client, and put each author on their own line (separated by `<br>`).
 
