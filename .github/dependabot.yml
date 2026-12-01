@@ -177,3 +177,7 @@ updates:
     directory: "/scenario-server"
     schedule:
       interval: "weekly"
+  - package-ecosystem: "sbt"
+    directory: "/agent_benchmark"
+    schedule:
+      interval: "weekly"
