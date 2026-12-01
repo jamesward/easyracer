@@ -1,22 +1,24 @@
 OCaml + Lwt + Cohttp
 --------------------
 
-Enable more open files:
+OCaml 5.1 implementation that uses Lwt for concurrency, cohttp-lwt-unix for HTTP, and OCaml 5 domains for the CPU-heavy
+work of scenario 10.
+
+Lwt needs libev (e.g. `sudo apt install libev-dev`) so that it can wait on scenario 3's 10,000 connections, and
+cohttp-lwt-unix needs GMP (`libgmp-dev`).
+
+Build:
 ```
-ulimit -n 12000
+opam install . --deps-only -y
+opam exec -- dune build
 ```
 
-Install dependencies:
+Run one scenario against a scenario server on `localhost:8080`:
 ```
-opam install -y --deps-only --with-test .
-```
-
-Run:
-```
-opam exec -- dune exec -- bin/main.exe
+./_build/default/bin/main.exe 4 http://localhost:8080
 ```
 
-Test:
+Verify all scenarios against a scenario server started with a random seed:
 ```
-opam exec -- dune runtest
+../.github/scripts/verify.sh ./_build/default/bin/main.exe
 ```
