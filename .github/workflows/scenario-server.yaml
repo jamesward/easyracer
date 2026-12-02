@@ -22,7 +22,7 @@ jobs:
         java-version: '25'
         cache: sbt
     - uses: sbt/setup-sbt@v1
-    - run: sbt test
+    - run: sbt --server test
       working-directory: scenario-server
   build-and-push-amd64:
     runs-on: ubuntu-24.04
@@ -42,7 +42,7 @@ jobs:
     - env:
         DOCKER_IMAGE: ghcr.io/${{ github.repository }}
         DOCKER_TAG: ${{ github.sha }}-amd64
-      run: sbt Docker/publishLocal
+      run: sbt --server Docker/publishLocal
       working-directory: scenario-server
     - if: ${{ github.actor == github.repository_owner }}
       run: |-
@@ -70,7 +70,7 @@ jobs:
     - env:
         DOCKER_IMAGE: ghcr.io/${{ github.repository }}
         DOCKER_TAG: ${{ github.sha }}-aarch64
-      run: sbt Docker/publishLocal
+      run: sbt --server Docker/publishLocal
       working-directory: scenario-server
     - if: ${{ github.actor == github.repository_owner }}
       run: |-

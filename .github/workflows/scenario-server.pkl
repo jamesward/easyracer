@@ -38,7 +38,7 @@ local function sbtDockerBuildPushJob(arch: String): GitHubAction.Job = new {
       }
     }
     new {
-      run = "sbt Docker/publishLocal"
+      run = "sbt --server Docker/publishLocal"
       `working-directory` = "scenario-server"
       env {
         ["DOCKER_IMAGE"] = "ghcr.io/${{ github.repository }}"
@@ -59,7 +59,8 @@ local function sbtDockerBuildPushJob(arch: String): GitHubAction.Job = new {
 }
 
 jobs {
-  ["test"] = GitHubAction.Scala.sbtTestJob(null, "scenario-server", javaVersion)
+  // --server: run sbt in this process; sbt 2's thin client sometimes gives up waiting for its background server on CI
+  ["test"] = GitHubAction.Scala.sbtTestJob("--server test", "scenario-server", javaVersion)
 
   ["build-and-push-amd64"] = sbtDockerBuildPushJob("amd64")
   ["build-and-push-aarch64"] = sbtDockerBuildPushJob("aarch64")
