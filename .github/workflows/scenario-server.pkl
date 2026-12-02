@@ -22,12 +22,29 @@ on {
 
 local javaVersion = "25"
 
+// setup-java with the sbt dependency cache keyed on one project's build files. Without `cache-dependency-path`,
+// setup-java hashes every sbt project's build files from the repository root, so all sbt projects shared one cache
+// key, and the cache held only the dependencies of whichever project saved it first: the others downloaded theirs
+// from Maven Central on every run, and stalled whenever Central did.
+local function sbtSetupJava(dir: String, javaVersion: String?): GitHubAction.Step =
+  (GitHubAction.Java.setupJava(null, javaVersion, "sbt")) {
+    `with` {
+      ["cache-dependency-path"] = new Listing {
+        "\(dir)/*.sbt"
+        "\(dir)/project/build.properties"
+        "\(dir)/project/*.sbt"
+        "\(dir)/project/*.scala"
+      }.toList().join("\n")
+    }
+  }
+
+
 local function sbtDockerBuildPushJob(arch: String): GitHubAction.Job = new {
   `runs-on` = if (arch == "amd64") "ubuntu-24.04" else "ubuntu-24.04-arm"
   needs = "test"
   steps {
     new { uses = "actions/checkout@v5" }
-    GitHubAction.Java.setupJava(null, javaVersion, "sbt")
+    sbtSetupJava("scenario-server", javaVersion)
     new { uses = "sbt/setup-sbt@v1" }
     new {
       uses = "docker/login-action@v3"
@@ -60,7 +77,18 @@ local function sbtDockerBuildPushJob(arch: String): GitHubAction.Job = new {
 
 jobs {
   // --server: run sbt in this process; sbt 2's thin client sometimes gives up waiting for its background server on CI
-  ["test"] = GitHubAction.Scala.sbtTestJob("--server test", "scenario-server", javaVersion)
+  ["test"] = new GitHubAction.Job {
+    `runs-on` = "ubuntu-24.04"
+    steps {
+      GitHubAction.stepCheckout
+      sbtSetupJava("scenario-server", javaVersion)
+      new { uses = "sbt/setup-sbt@v1" }
+      new {
+        run = "sbt --server test"
+        `working-directory` = "scenario-server"
+      }
+    }
+  }
 
   ["build-and-push-amd64"] = sbtDockerBuildPushJob("amd64")
   ["build-and-push-aarch64"] = sbtDockerBuildPushJob("aarch64")

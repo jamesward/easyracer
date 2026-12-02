@@ -31,6 +31,11 @@ jobs:
         distribution: temurin
         java-version: 21-ea
         cache: sbt
+        cache-dependency-path: |-
+          scala-ox/*.sbt
+          scala-ox/project/build.properties
+          scala-ox/project/*.sbt
+          scala-ox/project/*.scala
     - uses: sbt/setup-sbt@v1
     - name: Build
       run: sbt --server stage

@@ -21,6 +21,11 @@ jobs:
         distribution: temurin
         java-version: '25'
         cache: sbt
+        cache-dependency-path: |-
+          scenario-server/*.sbt
+          scenario-server/project/build.properties
+          scenario-server/project/*.sbt
+          scenario-server/project/*.scala
     - uses: sbt/setup-sbt@v1
     - run: sbt --server test
       working-directory: scenario-server
@@ -33,6 +38,11 @@ jobs:
         distribution: temurin
         java-version: '25'
         cache: sbt
+        cache-dependency-path: |-
+          scenario-server/*.sbt
+          scenario-server/project/build.properties
+          scenario-server/project/*.sbt
+          scenario-server/project/*.scala
     - uses: sbt/setup-sbt@v1
     - uses: docker/login-action@v3
       with:
@@ -61,6 +71,11 @@ jobs:
         distribution: temurin
         java-version: '25'
         cache: sbt
+        cache-dependency-path: |-
+          scenario-server/*.sbt
+          scenario-server/project/build.properties
+          scenario-server/project/*.sbt
+          scenario-server/project/*.scala
     - uses: sbt/setup-sbt@v1
     - uses: docker/login-action@v3
       with:

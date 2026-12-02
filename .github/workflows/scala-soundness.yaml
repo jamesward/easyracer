@@ -31,6 +31,11 @@ jobs:
         distribution: temurin
         java-version: '21'
         cache: sbt
+        cache-dependency-path: |-
+          scala-soundness/*.sbt
+          scala-soundness/project/build.properties
+          scala-soundness/project/*.sbt
+          scala-soundness/project/*.scala
     - uses: sbt/setup-sbt@v1
     - name: Build
       run: sbt --server stage
