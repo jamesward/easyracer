@@ -77,6 +77,8 @@ A scenario server validates the implementations of 15 scenarios:
 
     The request in **Part 2** will respond with a 20x response if it looks like **Part 1** was done correctly (in which case you can stop sending load values), otherwise it will respond with a 30x response if you should continue sending values, or with a 40x response if something has gone wrong.
 
+    The server ignores a first load reading of 0: many ways of measuring CPU load have no baseline for the first reading (for example Java's `OperatingSystemMXBean.getProcessCpuLoad`), so a throwaway first reading is fine, and it still counts towards the number of readings.
+
 11. This scenario validates that a race where all racers fail, is handled correctly.  Race a request with another race of 2 requests.
     ```
     GET /11

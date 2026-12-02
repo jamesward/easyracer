@@ -302,6 +302,14 @@ object EasyRacerServer extends ZIOAppDefault:
     def isInBlocking(instant: Instant): Boolean =
       instant.isBefore(startTime.plusSeconds(duration.getSeconds))
 
+  // A client's first load reading is often 0: it's measured over an interval that started before its CPU work did
+  // (e.g. Java's first `OperatingSystemMXBean.getProcessCpuLoad`). Don't let that one reading fail an otherwise fully
+  // loaded run: a leading zero isn't counted in the mean. The minimum number of readings still counts it, so a client
+  // can't send fewer reports.
+  def scenario10MeanLoad(readings: Seq[Double]): Double =
+    val counted = if readings.headOption.contains(0.0) then readings.tail else readings
+    if counted.isEmpty then 0.0 else counted.sum / counted.size
+
   def scenario10(answer: String, sessions: ConcurrentMap[String, Scenario10Data])(request: Request): ZIO[Any, Nothing, Response] =
     defer:
       request.url.queryParams.map.keys.headOption match
@@ -337,7 +345,7 @@ object EasyRacerServer extends ZIOAppDefault:
                         if data.readings.size < data.duration.getSeconds - 1 then
                           Response(Status.BadRequest, body = Body.fromString("Not enough readings"))
                         else
-                          val meanLoad = data.readings.sum / data.readings.size
+                          val meanLoad = scenario10MeanLoad(data.readings)
                           ZIO.log(s"Mean load while connected to blocker = $meanLoad, Current load = $load").run
                           if load > 0.3 then
                             Response(Status.Found, body = Body.fromString(s"Load was still too high: $load"))

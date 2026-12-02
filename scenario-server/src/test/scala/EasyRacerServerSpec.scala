@@ -1,5 +1,6 @@
 import zio.*
 import zio.direct.*
+import zio.concurrent.ConcurrentMap
 import zio.http.netty.NettyConfig
 import zio.http.*
 import zio.test.*
@@ -43,6 +44,39 @@ object EasyRacerServerSpec extends ZIOSpecDefault:
         seeded.forall((_, parts) => parts.size >= 2 && parts.size <= 9 && parts.size != 5 && parts.forall(_.nonEmpty)),
         seeded.map(_._2.size).toSet == Set(2, 3, 4, 6, 7, 8, 9),
       )
+    },
+
+    test("Scenario10 mean load ignores a leading zero") {
+      assertTrue(
+        EasyRacerServer.scenario10MeanLoad(Seq.empty) == 0.0,
+        EasyRacerServer.scenario10MeanLoad(Seq(0.0)) == 0.0,
+        EasyRacerServer.scenario10MeanLoad(Seq(0.0, 0.9, 0.9, 0.9)) == 0.9,
+        EasyRacerServer.scenario10MeanLoad(Seq(0.9, 0.9)) == 0.9,
+        // only the first zero is dropped
+        EasyRacerServer.scenario10MeanLoad(Seq(0.0, 0.0, 0.9)) == 0.45,
+      )
+    },
+
+    test("Scenario10 accepts a run whose first reading is zero") {
+      def result(readings: Seq[Double]) =
+        defer:
+          val id = "id"
+          val sessions = ConcurrentMap.empty[String, EasyRacerServer.Scenario10Data].run
+          val now = Clock.instant.run
+          sessions.put(id, EasyRacerServer.Scenario10Data(readings, 5.seconds, now.minusSeconds(10))).run
+          val url = URL.decode(s"http://localhost/10?$id=0.05").toOption.get
+          val response = EasyRacerServer.scenario10("right", sessions)(Request.get(url)).run
+          (response.status, response.body.asString.run)
+
+      defer:
+        val zeroFirst = result(Seq(0.0, 0.95, 0.95, 0.95, 0.95)).run
+        val lowFirst = result(Seq(0.1, 0.9, 0.9, 0.9, 0.9)).run
+        val twoZeros = result(Seq(0.0, 0.0, 0.95, 0.95, 0.95)).run
+        assertTrue(
+          zeroFirst == (Status.Ok, "right"),
+          lowFirst == (Status.BadRequest, "A CPU was not near fully loaded - mean load = 0.74"),
+          twoZeros._1 == Status.BadRequest,
+        )
     },
 
     test("Scenario3 - Actual Server") {
