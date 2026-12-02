@@ -185,6 +185,16 @@ clients = new Mapping<String, Run> {
     run = "java -jar target/easyracer.jar"
   }
 
+  ["java-stdlib"] = new {
+    steps {
+      GitHubAction.stepCheckout
+      GitHubAction.Java.setupJava(null, "25", null)
+    }
+    // a single source file: java compiles it on each run
+    build = "java -version"
+    run = "java Main.java"
+  }
+
   ["java-loom"] = new {
     steps {
       GitHubAction.stepCheckout
