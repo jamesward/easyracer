@@ -31,6 +31,10 @@ jobs:
         distribution: graalvm
         java-version: '25'
         cache: maven
+        cache-dependency-path: |-
+          java-cf/pom.xml
+          java-cf/.mvn/wrapper/maven-wrapper.properties
+          java-cf/.mvn/extensions.xml
     - name: Build
       run: ./mvnw --batch-mode --no-transfer-progress package
     - name: Verify scenarios

@@ -31,6 +31,11 @@ jobs:
         distribution: temurin
         java-version: '25'
         cache: gradle
+        cache-dependency-path: |-
+          java-diesel/*.gradle*
+          java-diesel/gradle.properties
+          java-diesel/gradle/wrapper/gradle-wrapper.properties
+          java-diesel/gradle/*.versions.toml
     - uses: gradle/actions/setup-gradle@v5
     - name: Build
       run: ./gradlew installDist
