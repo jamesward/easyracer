@@ -23,7 +23,7 @@ object Prompt:
       .filterOrFail(_.contains("## Scenarios"))(RuntimeException("RULES.md has no `## Scenarios` section"))
       .map(r => Documents(r.trim))
 
-  def task(docs: Documents, timeoutMinutes: Int): String =
+  def task(docs: Documents, timeoutMinutes: Int, scenarioImage: String = image): String =
     s"""Implement an Easy Racer client from scratch in the current directory (`/workspace`, which is empty).
        |
        |Easy Racer is a series of obstacle courses for comparing how languages and frameworks handle structured
@@ -48,7 +48,7 @@ object Prompt:
        |# Environment
        |
        |- The toolchain is installed. Docker is available through `/var/run/docker.sock`, the scenario server image
-       |  `$image` is already pulled, and the network is available for downloading dependencies. Containers run on a
+       |  `$scenarioImage` is already pulled, and the network is available for downloading dependencies. Containers run on a
        |  separate Docker host: a port that a container publishes is reachable at the address in
        |  `$$TESTCONTAINERS_HOST_OVERRIDE`, not at `localhost`. Remove any containers you start yourself.
        |- The verification script is installed as the command `$verifyCommand`. It is already set up for this environment.
@@ -62,7 +62,7 @@ object Prompt:
        |Check your work the way it will be checked: run `./build.sh`, then `timeout 1200 $verifyCommand ./run.sh`.
        |It starts its own scenario server with a random seed, runs all 15 scenarios, and prints PASS or FAIL for each.
        |You may also start a scenario server of your own while you develop
-       |(`docker run -d --name easyracer -p 8080 $image --debug`; `docker port easyracer 8080` gives the published
+       |(`docker run -d --name easyracer -p 8080 $scenarioImage --debug`; `docker port easyracer 8080` gives the published
        |port, and the base URL is `http://$$TESTCONTAINERS_HOST_OVERRIDE:<port>`), and send it requests with `curl`.
        |
        |Keep working until every scenario passes. Don't stop at a partial result: if a scenario fails, find out why and

@@ -21,7 +21,7 @@ object EasyRacerVerifierSpec extends ZIOSpecDefault:
     ZIO.scoped {
       for
         (docker, arm, ws) <- Fixtures.goWorkspace(files)
-        _       <- docker.pullScenarioImage
+        _       <- docker.pullScenarioImage()
         _       <- ws.run("chmod +x *.sh 2>/dev/null; true", 30.seconds).mapError(_.toThrowable)
         verify  <- ZIO.attemptBlocking(Files.readAllBytes(Fixtures.repo.resolve(".github/scripts/verify.sh")))
         arms     = Map(arm.name -> arm)

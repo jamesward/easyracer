@@ -69,12 +69,16 @@ object Main extends ZIOAppDefault:
     }
 
   // One tiny request from inside a workspace, with the credentials the agents get, so an expired or revoked login
-  // stops the run before any sample instead of recording every sample as a failure with 0 tokens.
-  private def checkWorkspaceAuth(docker: EvalDocker, image: String, seed: Map[String, Array[Byte]]): Task[Unit] =
+  // stops the run before any sample instead of recording every sample as a failure with 0 tokens. The check can
+  // refresh an expired access token, which rotates the refresh token, so the seed it returns carries the credentials
+  // read back from the workspace: the agents (and the judge) must get those, not the pre-refresh copies.
+  private def checkWorkspaceAuth(
+      docker: EvalDocker, image: String, cpus: Option[String], scenarioImage: String, seed: Map[String, Array[Byte]]
+  ): Task[Map[String, Array[Byte]]] =
     ZIO.scoped {
       for
         authEnv <- ZIO.foreach(ClaudeCliAgentLoop.authEnvVars)(v => System.env(v).map(_.filter(_.trim.nonEmpty).map(v -> _))).map(_.flatten.toMap)
-        ws      <- docker.sandbox(image).provision(WorkspaceSpec(seedFiles = seed)).mapError(_.toThrowable)
+        ws      <- docker.sandbox(image, cpus, scenarioImage).provision(WorkspaceSpec(seedFiles = seed)).mapError(_.toThrowable)
         r       <- ws.exec(
                      List("claude", "-p", "Reply with the single word: ok", "--setting-sources", "", "--strict-mcp-config",
                        "--output-format", "json", "--model", "haiku"),
@@ -85,8 +89,11 @@ object Main extends ZIOAppDefault:
                      s"Claude Code can't authenticate inside a workspace (log in again, or set CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`): " +
                        (r.stdout + r.stderr).trim.take(1000)
                    )).when(failed)
+        refreshed <- ZIO.foreach(seed.keys.find(_.endsWith(".credentials.json")).toList) { path =>
+                       ws.readFile(path).map(bytes => Map(path -> bytes)).orElseSucceed(Map.empty)
+                     }.map(_.foldLeft(Map.empty[String, Array[Byte]])(_ ++ _))
         _       <- ZIO.logInfo("claude authenticated inside a workspace")
-      yield ()
+      yield seed ++ refreshed
     }
 
   private def graders(judgeModel: String, task: String): ZIO[Scope, Throwable, Graders] =
@@ -121,7 +128,8 @@ object Main extends ZIOAppDefault:
         _          <- ZIO.attemptBlocking(Files.createDirectories(outDir))
 
         docs       <- Prompt.documents(repo)
-        task        = Prompt.task(docs, timeoutMin)
+        scenarioImage <- prop("scenarioImage").map(_.filter(_.nonEmpty).getOrElse(Prompt.image))
+        task        = Prompt.task(docs, timeoutMin, scenarioImage)
         verifySh   <- ZIO.attemptBlocking(Files.readAllBytes(repo.resolve(".github/scripts/verify.sh")))
         allArms    <- Arms.all(repo)
         known       = allArms.map(_.client).toSet
@@ -136,11 +144,10 @@ object Main extends ZIOAppDefault:
         // Everything Docker runs on a dedicated docker-in-docker daemon.
         docker     <- Dind.start
         images     <- docker.ensureImages(Paths.get("docker", "base"), verifySh, subjects)
-        scenarioImg <- docker.pullScenarioImage
+        scenarioImg <- docker.pullScenarioImage(scenarioImage)
         creds      <- credentialSeed
-        seed        = creds
-        _          <- isolateJudgeConfig(creds)
-        _          <- checkWorkspaceAuth(docker, images.values.head, seed)
+        seed       <- checkWorkspaceAuth(docker, images.values.head, cpus, scenarioImage, creds)
+        _          <- isolateJudgeConfig(seed)
         _          <- ZIO.foreachDiscard(cpus)(docker.checkCpuset(images.values.head, _))
         _          <- ZIO.logInfo(s"workspaces pinned to CPUs ${cpus.getOrElse("(not pinned)")}")
         grader     <- graders(judgeModel, task)
@@ -159,13 +166,13 @@ object Main extends ZIOAppDefault:
         sampleStart <- Ref.make(0L)
         wsArms = arms.map(a => WorkspaceArm(a.evalArm(task), WorkspaceSpec(seedFiles = seed, image = Some(images(a.client)))))
         // Each workspace image differs, so the sandbox's default image is unused.
-        sandbox = docker.sandbox(images.values.head, cpus)
+        sandbox = docker.sandbox(images.values.head, cpus, scenarioImage)
         before <- Ref.make(Set.empty[String])
         observer = new WorkspaceObserver:
                      override def sampleStarted(arm: EvalArm, modelId: String, sample: Int): UIO[Unit] =
                        ZIO.logInfo(s"=== ${arm.name} sample $sample === (live transcript: $logDir/${arm.name}-$sample-attempt-<n>.jsonl)") *>
                          Clock.instant.flatMap(t => sampleStart.set(t.getEpochSecond - 1)) *>
-                         docker.easyracerContainers.orElseSucceed(Set.empty).flatMap(before.set)
+                         docker.easyracerContainers(scenarioImage).orElseSucceed(Set.empty).flatMap(before.set)
                      override def attemptFinished(arm: EvalArm, a: WorkspaceAttempt): UIO[Unit] =
                        ZIO.logInfo(
                          s"${arm.name} attempt ${a.attempt}: passed=${a.verification.passed} wall=${WorkspaceStats.fmtDuration(a.wallMs.toDouble)} " +
@@ -173,7 +180,7 @@ object Main extends ZIOAppDefault:
                        )
                      override def sampleFinished(r: WorkspaceSampleResult): UIO[Unit] =
                        // Remove scenario-server containers the agent left running.
-                       (before.get <*> docker.easyracerContainers.orElseSucceed(Set.empty)).flatMap((b, a) => docker.removeContainers(a -- b)) *>
+                       (before.get <*> docker.easyracerContainers(scenarioImage).orElseSucceed(Set.empty)).flatMap((b, a) => docker.removeContainers(a -- b)) *>
                          writeJson(outDir.resolve(s"${r.arm}-${r.sample}.json"), EvalCodecs.encode(r)).ignoreLogged
         config = WorkspaceEvalRunner.Config(
                    maxAttempts  = attempts,

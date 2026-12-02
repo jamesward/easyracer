@@ -32,13 +32,15 @@ final case class EvalDocker(host: String, network: String, gateway: String):
   // (mounted at the default path); ports published by containers the agent
   // starts are reachable at the network gateway, which Testcontainers clients
   // read from TESTCONTAINERS_HOST_OVERRIDE.
-  def workspaceEnv: Map[String, String] =
+  def workspaceEnv(scenarioImage: String = Prompt.image): Map[String, String] =
     Map(
       "DOCKER_HOST"                           -> "unix:///var/run/docker.sock",
       "TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE" -> "/var/run/docker.sock",
       "TESTCONTAINERS_HOST_OVERRIDE"          -> gateway,
-      // verify.sh publishes the scenario server on every interface and reaches it at the gateway.
+      // verify.sh publishes the scenario server on every interface and reaches it at the gateway, and starts the
+      // scenario image chosen for this run (`-Deval.scenarioImage`, by default the published one).
       "EASYRACER_SERVER_HOST"                 -> gateway,
+      "EASYRACER_IMAGE"                       -> scenarioImage,
       "HOME"                                  -> "/home/agent",
     )
 
@@ -47,13 +49,13 @@ final case class EvalDocker(host: String, network: String, gateway: String):
   // default range runs out between back-to-back runs), and enough file
   // descriptors. Workspaces run as container root inside the dind daemon so
   // they can use its socket; that is not root on the host.
-  def sandbox(image: String, cpus: Option[String] = None): DockerSandbox =
+  def sandbox(image: String, cpus: Option[String] = None, scenarioImage: String = Prompt.image): DockerSandbox =
     DockerSandbox(
       defaultImage = image,
       user         = Some("0"),
       network      = Some(network),
       mounts       = List(DockerMount("/var/run/docker.sock", "/var/run/docker.sock")),
-      env          = workspaceEnv,
+      env          = workspaceEnv(scenarioImage),
       extraRunArgs = EvalDocker.clientTuning ++ cpus.toList.flatMap(c => List("--cpuset-cpus", c)),
       namePrefix   = "dlm",
       dockerHost   = Some(host),
@@ -102,14 +104,19 @@ final case class EvalDocker(host: String, network: String, gateway: String):
         )).unless(r.exitCode == 0 && allowed == cpus).unit
       }
 
-  // Pulls the scenario server image so no run pays (or races) for the pull,
-  // and returns its digest for the report.
-  def pullScenarioImage: Task[String] =
-    runOk(List("pull", "-q", Prompt.image), 10.minutes) *>
-      runOk(List("image", "inspect", "--format", "{{index .RepoDigests 0}}", Prompt.image), 30.seconds)
+  // Pulls the scenario server image so no run pays (or races) for the pull, and returns its reference (the digest
+  // for the report). An image that exists only in this daemon (a locally built one, `-Deval.scenarioImage`) is used
+  // as is, identified by its id.
+  def pullScenarioImage(image: String = Prompt.image): Task[String] =
+    runOk(List("image", "inspect", "--format", "{{.Id}}", image), 30.seconds).either.flatMap {
+      case Right(id) => ZIO.succeed(s"$image@$id")
+      case Left(_)   =>
+        runOk(List("pull", "-q", image), 10.minutes) *>
+          runOk(List("image", "inspect", "--format", "{{index .RepoDigests 0}}", image), 30.seconds)
+    }
 
-  def easyracerContainers: Task[Set[String]] =
-    runOk(List("ps", "-aq", "--filter", s"ancestor=${Prompt.image}"), 30.seconds)
+  def easyracerContainers(image: String = Prompt.image): Task[Set[String]] =
+    runOk(List("ps", "-aq", "--filter", s"ancestor=$image"), 30.seconds)
       .map(_.linesIterator.map(_.trim).filter(_.nonEmpty).toSet)
 
   def removeContainers(ids: Set[String]): UIO[Unit] =
