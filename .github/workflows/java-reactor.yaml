@@ -30,12 +30,6 @@ jobs:
       with:
         distribution: temurin
         java-version: '25'
-        cache: gradle
-        cache-dependency-path: |-
-          java-reactor/*.gradle*
-          java-reactor/gradle.properties
-          java-reactor/gradle/wrapper/gradle-wrapper.properties
-          java-reactor/gradle/*.versions.toml
     - uses: gradle/actions/setup-gradle@v5
     - name: Build
       run: ./gradlew installDist

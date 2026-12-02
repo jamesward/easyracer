@@ -22,10 +22,14 @@ class Run {
 
 // setup-java with its dependency cache keyed on one project's build files. Without `cache-dependency-path`,
 // setup-java hashes the build files of every project of that build tool from the repository root (`**/*.sbt`,
-// `**/*.gradle*`, `**/pom.xml`), so all of them shared one cache key, and the cache held only the dependencies of
+// `**/pom.xml`), so all of them shared one cache key, and the cache held only the dependencies of
 // whichever project saved it first: the others downloaded theirs from Maven Central on every run, and stalled
 // whenever Central did.
-local function cachedSetupJava(dir: String, distribution: String?, javaVersion: String?, buildTool: "sbt"|"gradle"|"maven"): GitHubAction.Step =
+//
+// Gradle clients don't use setup-java's cache at all: they run gradle/actions/setup-gradle, which caches the Gradle
+// User Home itself, and won't restore its cache when setup-java has already created ~/.gradle (setup-java then saves
+// a near-empty ~/.gradle/caches, because setup-gradle's post step has moved the dependencies into its own entries).
+local function cachedSetupJava(dir: String, distribution: String?, javaVersion: String?, buildTool: "sbt"|"maven"): GitHubAction.Step =
   (GitHubAction.Java.setupJava(distribution, javaVersion, buildTool)) {
     `with` {
       ["cache-dependency-path"] = (
@@ -34,12 +38,6 @@ local function cachedSetupJava(dir: String, distribution: String?, javaVersion: 
           "\(dir)/project/build.properties"
           "\(dir)/project/*.sbt"
           "\(dir)/project/*.scala"
-        }
-        else if (buildTool == "gradle") new Listing {
-          "\(dir)/*.gradle*"
-          "\(dir)/gradle.properties"
-          "\(dir)/gradle/wrapper/gradle-wrapper.properties"
-          "\(dir)/gradle/*.versions.toml"
         }
         else new Listing {
           "\(dir)/pom.xml"
@@ -230,7 +228,7 @@ clients = new Mapping<String, Run> {
   ["java-loom"] = new {
     steps {
       GitHubAction.stepCheckout
-      cachedSetupJava("java-loom", null, "25", "gradle")
+      GitHubAction.Java.setupJava(null, "25", null)
       new {
         uses = "gradle/actions/setup-gradle@v5"
       }
@@ -242,7 +240,7 @@ clients = new Mapping<String, Run> {
   ["java-diesel"] = new {
     steps {
       GitHubAction.stepCheckout
-      cachedSetupJava("java-diesel", null, "25", "gradle")
+      GitHubAction.Java.setupJava(null, "25", null)
       new {
         uses = "gradle/actions/setup-gradle@v5"
       }
@@ -254,7 +252,7 @@ clients = new Mapping<String, Run> {
   ["java-jox"] = new {
     steps {
       GitHubAction.stepCheckout
-      cachedSetupJava("java-jox", null, "25", "gradle")
+      GitHubAction.Java.setupJava(null, "25", null)
       new {
         uses = "gradle/actions/setup-gradle@v5"
       }
@@ -266,7 +264,7 @@ clients = new Mapping<String, Run> {
   ["java-reactor"] = new {
     steps {
       GitHubAction.stepCheckout
-      cachedSetupJava("java-reactor", null, "25", "gradle")
+      GitHubAction.Java.setupJava(null, "25", null)
       new {
         uses = "gradle/actions/setup-gradle@v5"
       }
@@ -292,7 +290,7 @@ clients = new Mapping<String, Run> {
   ["kotlin-arrow"] = new {
     steps {
       GitHubAction.stepCheckout
-      cachedSetupJava("kotlin-arrow", null, "21", "gradle")
+      GitHubAction.Java.setupJava(null, "21", null)
       new {
         uses = "gradle/actions/setup-gradle@v5"
       }
@@ -304,7 +302,7 @@ clients = new Mapping<String, Run> {
   ["kotlin-coroutines"] = new {
     steps {
       GitHubAction.stepCheckout
-      cachedSetupJava("kotlin-coroutines", null, "21", "gradle")
+      GitHubAction.Java.setupJava(null, "21", null)
       new {
         uses = "gradle/actions/setup-gradle@v5"
       }
@@ -316,7 +314,7 @@ clients = new Mapping<String, Run> {
   ["kotlin-flow"] = new {
     steps {
       GitHubAction.stepCheckout
-      cachedSetupJava("kotlin-flow", null, "21", "gradle")
+      GitHubAction.Java.setupJava(null, "21", null)
       new {
         uses = "gradle/actions/setup-gradle@v5"
       }
@@ -328,7 +326,7 @@ clients = new Mapping<String, Run> {
   ["kotlin-splitties"] = new {
     steps {
       GitHubAction.stepCheckout
-      cachedSetupJava("kotlin-splitties", null, "21", "gradle")
+      GitHubAction.Java.setupJava(null, "21", null)
       new {
         uses = "gradle/actions/setup-gradle@v5"
       }
