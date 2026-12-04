@@ -183,12 +183,7 @@ object EasyRacerClient extends ZIOAppDefault:
       val id = Random.nextUUID.run.toString
       val req = Client.batched(Request.get(scenarioUrl(15) + s"?$id")).filterOrFail(_.status.isSuccess)(Error())
       // the first failure interrupts the other requests and waits for them to stop
-      val t0 = java.lang.System.nanoTime()
-      val ms = () => (java.lang.System.nanoTime() - t0) / 1000000
-      val timed = (ZIO.succeed(java.lang.System.err.println(s"scenario 15: request starting at ${ms()}ms")) *> req).tapBoth(e => ZIO.succeed(java.lang.System.err.println(s"scenario 15: request failed at ${ms()}ms: $e")), _ => ZIO.unit)
-        .onInterrupt(ZIO.succeed(java.lang.System.err.println(s"scenario 15: request interrupted at ${ms()}ms")))
-      ZIO.collectAllParDiscard(List.fill(5)(timed)).ignore.run
-      ZIO.succeed(java.lang.System.err.println(s"scenario 15: group done at ${ms()}ms (JVM: ${java.lang.management.ManagementFactory.getRuntimeMXBean.getInputArguments}, cores ${java.lang.Runtime.getRuntime.availableProcessors})")).run
+      ZIO.collectAllParDiscard(List.fill(5)(req)).ignore.run
       Client.batched(Request.get(scenarioUrl(15) + s"?result=$id")).flatMap(_.body.asString).run
 
   def scenarios(scenarioUrl: Int => String) = Seq(
@@ -231,7 +226,12 @@ object EasyRacerClient extends ZIOAppDefault:
         case _ =>
           ZIO.fail(Error("usage: scala-zio [<scenario 1-15> <base url>]"))
 
-    program.provideSome[ZIOAppArgs](
+    // zio-http parses every response's Content-Type, and the first parse in a process builds its header codec and
+    // media type tables, which takes 250ms or more on a cold JVM. Do it before the scenario starts, so that the first
+    // response isn't handled late (scenario 15 has 500ms from its 500 response to cancel the other requests).
+    val warmUp = ZIO.succeed(Header.ContentType.parse("text/plain"))
+
+    (warmUp *> program).provideSome[ZIOAppArgs](
       ZLayer.succeed(clientConfig),
       Client.live,
       ZLayer.succeed(NettyConfig.default),
