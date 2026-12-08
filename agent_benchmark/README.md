@@ -33,7 +33,7 @@ Claude Code (`claude -p`, model `eval.model`) runs inside the container with its
 [task](src/main/scala/doeslangmatter/Prompt.scala): the repository's [RULES.md](../RULES.md) (the 15 scenarios
 and the rules every client follows) and two deliverables:
 
-- `./build.sh` builds the client, downloading its dependencies;
+- `./build.sh` builds the client, downloading its dependencies, and succeeds when run again in the same directory;
 - `./run.sh <scenario> <base url>` runs one scenario, as RULES.md describes.
 
 The agent checks its work with `easyracer-verify ./run.sh`, the same check CI runs, and is told to keep going
@@ -44,7 +44,7 @@ image.
 When the agent finishes, the harness verifies the workspace (time not counted):
 
 1. `build.sh` and `run.sh` exist and are executable;
-2. `./build.sh` succeeds;
+2. `./build.sh` succeeds, run again in the workspace the agent left (so a build that can't be rerun fails);
 3. `verify.sh ./run.sh` passes all 15 scenarios. The harness uses its own copy of `verify.sh`, so edits the agent
    made to the installed one don't count. The server starts with a random seed, so the answers can't be guessed or
    hardcoded. Scenario 3 (10,000 concurrent connections) is timing sensitive even for known-good clients, so a

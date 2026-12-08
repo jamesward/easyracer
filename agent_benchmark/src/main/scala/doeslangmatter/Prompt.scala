@@ -41,7 +41,7 @@ object Prompt:
        |In `/workspace`:
        |
        |1. An executable `./build.sh` that builds the client, downloading its dependencies (it may do nothing if there
-       |   is nothing to build).
+       |   is nothing to build). It must also succeed when run again in the same directory.
        |2. An executable `./run.sh <scenario number> <base url>` that runs one scenario as RULES.md's "How a client is
        |   run" describes, for example `./run.sh 4 http://10.1.2.3:8080`.
        |

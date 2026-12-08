@@ -13,7 +13,7 @@ object WorkspaceFiles:
   val excludedDirs: List[String] =
     List("target", "node_modules", ".git", "build", ".gradle", ".bsp", ".claude", ".idea", ".metals", ".bloop",
       "dist", "out", "vendor", ".cargo", ".npm", ".cache", "_build", "deps", "dist-newstyle", "elm-stuff", ".build",
-      "obj", ".cpcache", "universal")
+      "obj", ".cpcache", "universal", ".venv", "venv", "__pycache__")
 
   val lockFiles = "(Cargo\\.lock|package-lock\\.json|pnpm-lock\\.yaml|yarn\\.lock|go\\.sum|bun\\.lockb?|mix\\.lock|Package\\.resolved|Gemfile\\.lock)$"
 
@@ -35,7 +35,10 @@ object WorkspaceFiles:
       .mapError(_.toThrowable)
       .map(_.stdout.linesIterator.map(_.trim).filter(_.nonEmpty).toList)
 
-  def sourceDump(arm: Arm, ws: Workspace, maxBytes: Int = 400_000): Task[String] =
+  // The graders pass the dump inside `claude -p`'s prompt argument, and Linux limits one argument to 128 KiB
+  // (MAX_ARG_STRLEN): a bigger prompt fails to exec ("Argument list too long"). The cap leaves room for the
+  // grader's instructions and the task.
+  def sourceDump(arm: Arm, ws: Workspace, maxBytes: Int = 90_000): Task[String] =
     sourceFiles(arm, ws).flatMap { files =>
       ZIO.foldLeft(files)(StringBuilder()) { (sb, f) =>
         if sb.length >= maxBytes then ZIO.succeed(sb)
