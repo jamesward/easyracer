@@ -13,7 +13,7 @@ for the method. Derived from `does_lang_matter`; the Scala package is still `doe
 ## Build, Test & Dev Workflow
 
 - Build with `./sbta` (sbt with an MCP mode, `./sbta --mcp`, if your client has it configured).
-- Working on zio-evals from source: `./sbta -Dlocal …` builds against a zio-evals checkout (default `../../zio-evals`, the sibling of the easyracer checkout, or `-Dlocal=<dir>`). zio-evals' own `-Dlocal` then builds `zio-decisions` and `zio-acp` from the checkouts next to zio-evals. The harness is the project `harness`, made current on load. Never commit `-Dlocal` enabled.
+- Working on zio-evals from source: list its checkout (`../../zio-evals`, the sibling of the easyracer checkout) in the gitignored `.local-deps` (sbt-local-deps), and the build uses its source instead of the release; list `../../zio-decisions` and `../../zio-acp` too to build those from source. The harness is the project `harness`, made current on load.
 - Validation: `./sbta 'Test/compile; testFull'`. It needs Docker (the tests start the eval daemon) and network access (Go modules), takes several minutes, and calls no model. Docker-backed specs are ignored when Docker is unavailable.
 - Eval (paid: every arm runs Claude Code, and the graders call Claude or Jev): `./sbta -Deval.clients=go-stdlib -Deval.samples=1 run`. `-Deval.*` options are forwarded to the forked eval JVM (`build.sbt`) and documented in `Main.scala`. Never run it from CI or a maintenance routine.
 - README update from a report: `./sbta "runMain doeslangmatter.UpdateReadme <report.json>"`. It writes only arms with at least 5 samples (`Report.minSamplesForReadme`).

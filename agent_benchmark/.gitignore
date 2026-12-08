@@ -9,3 +9,6 @@ project/target
 /results/
 # Local secrets (sbt-dotenv)
 .env
+
+# sibling checkouts used from source (sbt-local-deps): a developer's own, never committed
+/.local-deps

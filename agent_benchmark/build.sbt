@@ -12,25 +12,18 @@ val zioVersion = "2.1.27"
 
 testFrameworks += new TestFramework("zio.test.sbt.ZTestFramework")
 
-// ./sbta -Dlocal ...  builds against a zio-evals checkout instead of its release: by default
-// ../../zio-evals, the sibling of the easyracer checkout, or -Dlocal=<dir>. zio-evals' own -Dlocal then also builds
-// zio-decisions and zio-acp from their sibling checkouts, so the zio-decisions release is not added in that mode (it
-// comes in through zio-evals). Never commit it enabled.
-val useLocal = sys.props.contains("local")
-val localEvals = file(sys.props.get("local").filter(_.nonEmpty).getOrElse("../../zio-evals"))
+// To build against a zio-evals checkout (and zio-decisions', zio-acp's) instead of the release, list it in the
+// gitignored .local-deps (sbt-local-deps), e.g. ../../zio-evals.
 
-// The harness is the build's root project (sbt would otherwise make the loaded zio-evals build current).
-lazy val harness = (project in file(".")).dependsOn(
-  Option.when(useLocal) {
-    require(localEvals.exists, s"-Dlocal requires ${localEvals.getAbsolutePath}")
-    RootProject(localEvals): ClasspathDep[ProjectReference]
-  }.toSeq *
-)
+// The harness is the build's root project (sbt would otherwise make a loaded source dependency's build current).
+lazy val harness = project in file(".")
 
 Global / onLoad := (Global / onLoad).value.andThen(state => "project harness" :: state)
 
-libraryDependencies ++= Option.unless(useLocal)("com.jamesward" %% "zio-evals" % "0.4.0").toSeq
-libraryDependencies ++= Option.unless(useLocal)("com.jamesward" %% "zio-decisions" % "0.2.0").toSeq
+libraryDependencies ++= Seq(
+  "com.jamesward" %% "zio-evals"     % "0.4.0",
+  "com.jamesward" %% "zio-decisions" % "0.2.0",
+)
 
 libraryDependencies ++= Seq(
   "dev.zio" %% "zio"      % zioVersion,
