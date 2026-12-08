@@ -5,7 +5,7 @@ name := "scala-ox"
 scalaVersion := "3.10.1"
 
 libraryDependencies ++= Seq(
-  "com.softwaremill.ox" %% "core" % "1.1.1",
+  "com.softwaremill.ox" %% "core" % "1.1.2",
   "com.softwaremill.sttp.client3" %% "core" % "3.11.0",
 )
 

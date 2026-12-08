@@ -5,7 +5,7 @@ FROM eclipse-temurin:17-jdk AS jdk
 FROM ${BASE}
 USER root
 COPY --from=jdk /opt/java/openjdk /opt/java/openjdk
-ARG KOTLIN_VERSION=2.4.21
+ARG KOTLIN_VERSION=2.5.0
 RUN curl -fsSL -o /tmp/kotlin.zip "https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VERSION}/kotlin-compiler-${KOTLIN_VERSION}.zip" \
  && unzip -q /tmp/kotlin.zip -d /opt && rm /tmp/kotlin.zip \
  && mv /opt/kotlinc /opt/kotlinc-${KOTLIN_VERSION} \
