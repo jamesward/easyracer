@@ -43,11 +43,10 @@ object SmokeMain extends ZIOAppDefault:
                      ClaudeCliAgentLoop(maxBudgetUsd = "1.00", runTimeout = 10.minutes), docker.sandbox(image), verifier,
                      WorkspaceEvalRunner.Config(
                        maxAttempts = 3, agentTimeout = 10.minutes,
-                       measure = (_, ws, _) => Timing.toolTime(ws),
                        streamLog = Some((_, _, n, k) => Paths.get("target", "logs", "smoke", s"smoke-$n-attempt-$k.jsonl").toAbsolutePath),
                      ),
                    )
-        r = results.head
+        r = Timing.withToolTime(results.head)
         _ <- ZIO.foreachDiscard(r.attempts)(a =>
                Console.printLine(s"attempt ${a.attempt}: passed=${a.verification.passed} error=${a.error} wallMs=${a.wallMs} " +
                  s"tokens=${a.usage.totalTokens} cacheRead=${a.usage.cacheReadTokens} costUsd=${a.usage.costUsd} turns=${a.usage.turns}")

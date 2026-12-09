@@ -167,30 +167,37 @@ object Main extends ZIOAppDefault:
         wsArms = arms.map(a => WorkspaceArm(a.evalArm(task), WorkspaceSpec(seedFiles = seed, image = Some(images(a.client)))))
         // Each workspace image differs, so the sandbox's default image is unused.
         sandbox = docker.sandbox(images.values.head, cpus, scenarioImage)
+        trajectories <- Trajectories.make(stamp, logDir, model, arms.map(a => a.name -> a.evalArm(task).effectiveTask(task)).toMap)
+        _      <- trajectories.follow()
+        _      <- ZIO.logInfo(s"live trajectories: ${trajectories.live} (./sbta inspector)")
         before <- Ref.make(Set.empty[String])
         observer = new WorkspaceObserver:
                      override def sampleStarted(arm: EvalArm, modelId: String, sample: Int): UIO[Unit] =
-                       ZIO.logInfo(s"=== ${arm.name} sample $sample === (live transcript: $logDir/${arm.name}-$sample-attempt-<n>.jsonl)") *>
+                       ZIO.logInfo(s"=== ${arm.name} sample $sample === (live stream: $logDir/${arm.name}-$sample-attempt-<n>.jsonl)") *>
+                         trajectories.sampleStarted(arm, sample) *>
                          Clock.instant.flatMap(t => sampleStart.set(t.getEpochSecond - 1)) *>
                          docker.easyracerContainers(scenarioImage).orElseSucceed(Set.empty).flatMap(before.set)
                      override def attemptFinished(arm: EvalArm, a: WorkspaceAttempt): UIO[Unit] =
-                       ZIO.logInfo(
+                       trajectories.attemptFinished(arm, a) *> ZIO.logInfo(
                          s"${arm.name} attempt ${a.attempt}: passed=${a.verification.passed} wall=${WorkspaceStats.fmtDuration(a.wallMs.toDouble)} " +
                            s"tokens=${a.usage.totalTokens} cost=${a.usage.costUsd} failing=${a.verification.failures.map(_.name).mkString("; ")}"
                        )
                      override def sampleFinished(r: WorkspaceSampleResult): UIO[Unit] =
                        // Remove scenario-server containers the agent left running.
                        (before.get <*> docker.easyracerContainers(scenarioImage).orElseSucceed(Set.empty)).flatMap((b, a) => docker.removeContainers(a -- b)) *>
-                         writeJson(outDir.resolve(s"${r.arm}-${r.sample}.json"), EvalCodecs.encode(r)).ignoreLogged
+                         writeJson(outDir.resolve(s"${r.arm}-${r.sample}.json"), EvalCodecs.encode(Timing.withToolTime(r))).ignoreLogged *>
+                         trajectories.sampleFinished(r, outDir.resolve("trajectories"))
         config = WorkspaceEvalRunner.Config(
                    maxAttempts  = attempts,
                    agentTimeout = timeoutMin.minutes,
                    measure      = Measures(byName, grader, docker, sampleStart).apply,
                    exportTo     = Some((arm, _, n) => outDir.resolve("workspaces").resolve(s"${arm.name}-$n")),
-                   streamLog    = Some((arm, _, n, k) => logDir.resolve(s"${arm.name}-$n-attempt-$k.jsonl")),
+                   streamLog    = Some((arm, _, n, k) => trajectories.streamLog(arm, n, k)),
                  )
         spec    = EvalSpec(task = task, criteria = Graders.legitimacyCriteria)
+        // Tool time comes from the attempts' trajectories, which the workspace measurements don't see.
         results <- WorkspaceEvalRunner.run(spec, wsArms, List(model), samples, agent, sandbox, EasyRacerVerifier(byName, grader, docker, verifySh), config, observer)
+                     .map(_.map(Timing.withToolTime))
 
         integrity = Report.integrity(results)
         report = RunReport(

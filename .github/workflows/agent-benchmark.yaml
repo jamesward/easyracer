@@ -1,0 +1,38 @@
+# Generated file. DO NOT EDIT.
+name: agent-benchmark
+'on':
+  push:
+    branches:
+    - main
+    paths:
+    - agent_benchmark/**
+    - RULES.md
+    - .github/scripts/verify.sh
+    - go-stdlib/**
+    - .github/workflows/agent-benchmark.yaml
+  pull_request:
+    paths:
+    - agent_benchmark/**
+    - RULES.md
+    - .github/scripts/verify.sh
+    - go-stdlib/**
+    - .github/workflows/agent-benchmark.yaml
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/setup-java@v5
+      with:
+        distribution: temurin
+        java-version: '25'
+        cache: sbt
+        cache-dependency-path: |-
+          agent_benchmark/*.sbt
+          agent_benchmark/project/build.properties
+          agent_benchmark/project/*.sbt
+    - run: ./sbta 'Test/compile; testFull'
+      working-directory: agent_benchmark

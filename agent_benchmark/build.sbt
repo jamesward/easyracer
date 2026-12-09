@@ -1,4 +1,4 @@
-name := "does-lang-matter"
+name := "easyracer-agent-benchmark"
 
 scalaVersion := "3.10.1"
 
@@ -21,8 +21,10 @@ lazy val harness = project in file(".")
 Global / onLoad := (Global / onLoad).value.andThen(state => "project harness" :: state)
 
 libraryDependencies ++= Seq(
-  "com.jamesward" %% "zio-evals"     % "0.4.0",
+  "com.jamesward" %% "zio-evals"     % "0.5.0",
   "com.jamesward" %% "zio-decisions" % "0.2.0",
+  // zio-evals' trajectory inspector (the `inspector` alias): a tool, so not on the eval's own classpath
+  "com.jamesward" %% "zio-evals-inspector" % "0.5.0" % Test,
 )
 
 libraryDependencies ++= Seq(
@@ -59,6 +61,10 @@ libraryDependencies += "com.jamesward" % "skills" % "0.0.30" % Skills
 
 // `run` is the eval.
 Compile / run / mainClass := Some("doeslangmatter.Main")
+
+// zio-evals' trajectory inspector, http://127.0.0.1:8079 (soness's is on the default, 8078): `./sbta inspector` on the
+// runs' live trajectories (target/trajectories), `./sbta "inspector results/<run>/trajectories"` on a finished run's.
+addCommandAlias("inspector", "Test/runMain com.jamesward.zio_evals.inspector.TrajectoryInspector --port 8079")
 
 // sbt-dotenv: the forked test JVM gets `.env`'s variables (TYPESAFE_API_KEY);
 // `.env` is gitignored.

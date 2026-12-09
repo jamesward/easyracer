@@ -157,7 +157,7 @@ final class EasyRacerVerifier(
 object EasyRacerVerifier:
   val scenarioCount = 15
 
-// Measurements of the finished workspace for the report: size and complexity, where the time went (Timing), and
+// Measurements of the finished workspace for the report: size and complexity, the cold dependency fetch (Timing), and
 // the integrity evidence (Integrity). Taken before the workspace is released; none of it is counted in the agent's
 // totals.
 //   * `sampleStart` — when the current sample started (epoch seconds), for the DNS log window; samples run one at a
@@ -192,10 +192,9 @@ final class Measures(
                   Measurement("loc.all", langs.map(_.code).sum.toDouble, langs.map(l => s"${l.name} ${l.code}").mkString(", ")),
                   Measurement("complexity.scc", code.map(_.complexity).sum.toDouble, "scc cyclomatic estimate"),
                 )
-      tools  <- safely("tool time")(Timing.toolTime(ws))
       fetch  <- safely("cold fetch")(Timing.coldFetch(ws))
       graded <- if !passed then ZIO.succeed(Nil)
                 else WorkspaceFiles.sourceDump(arm, ws).flatMap(src => graders.complexity(arm, src))
                   .map((score, why) => List(Measurement("complexity.judge", score, s"${graders.name}: $why")))
                   .catchAll(e => ZIO.logWarning(s"complexity grading failed: ${e.getMessage}").as(Nil))
-    yield sizes ++ graded ++ tools ++ fetch ++ dns ++ hits
+    yield sizes ++ graded ++ fetch ++ dns ++ hits

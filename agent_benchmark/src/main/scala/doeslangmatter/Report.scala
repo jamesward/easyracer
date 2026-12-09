@@ -185,7 +185,7 @@ object Report:
        |## Where the time went
        |
        |Model is the agent's own duration minus time inside tools. The tool columns are time inside the agent's tool
-       |calls, from Claude Code's session log, by command: build (build tools, dependency downloads, compiles), test,
+       |calls, from the attempts' trajectories, by command: build (build tools, dependency downloads, compiles), test,
        |run (the client), docker, and files and other. Cold fetch is measured separately after the run: the finished
        |project's dependencies fetched into empty caches (no compiling), which approximates what this network cost the
        |agent. It is not part of Time.

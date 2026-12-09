@@ -81,7 +81,7 @@ Reported per arm, as medians over passing samples that weren't disqualified (ove
 - **LOC**: code lines, from `scc` (lock files and generated files excluded);
 - **Complexity**: a grader's 1 to 10 score of the implementation, and `scc`'s cyclomatic estimate;
 - **Where the time went**: time inside tool calls by kind (build and dependencies, tests and verification, running the
-  client, docker, files), from Claude Code's session log, and model time (the rest);
+  client, docker, files), from the attempts' trajectories, and model time (the rest);
 - **Cold fetch**: the finished project's dependencies fetched again into empty caches and timed, to show how much
   of the time the network could account for. It is not part of Time.
 
@@ -107,9 +107,17 @@ Options (`-Deval.*`): `clients` (comma separated; default all with a `.template`
 compete for the machine.
 
 Results go to `results/<timestamp>/`: `report.md`, `report.json` (every attempt's transcript, usage, and checks),
-one JSON per sample, and `workspaces/<arm>-<n>/` with each finished workspace. Each attempt's raw transcript is
-written live to `target/logs/<timestamp>/<arm>-<n>-attempt-<k>.jsonl`; follow the newest with `scripts/follow.sh`
-(needs `jq`).
+one JSON per sample, `trajectories/` with each attempt as an [ATIF](https://github.com/harbor-framework/harbor/blob/main/rfcs/0001-trajectory-format.md)
+trajectory (`<arm>/<model>/sample-<n>-attempt-<k>.json`, zio-evals' `TrajectoryFiles`), and `workspaces/<arm>-<n>/`
+with each finished workspace. In `report.json` and the per-sample JSON, each attempt's transcript is its ATIF
+`trajectory`. Tool time (`time.tools`, by kind) comes from the trajectories' call and result times.
+
+While a run goes on, each attempt's trajectory is in `target/trajectories/<timestamp>/` (same layout), rewritten every
+few seconds from Claude Code's stream (`target/logs/<timestamp>/<arm>-<n>-attempt-<k>.jsonl`), and replaced by the
+recorded one, with its outcome, when the attempt ends. To explore them in a browser (each attempt's time, steps, tool
+calls, tokens and cost; every step and call with its timeline): `./sbta inspector` (zio-evals' trajectory inspector on
+`target/trajectories`; `./sbta "inspector results/<timestamp>/trajectories"` for a finished run's), then
+http://127.0.0.1:8079. It listens on loopback only, without authentication.
 
 To fill the README's "Agent Experience" column from a report (only arms with at least 5 samples are written; each
 arm gets its success count and the median and range of each measure, computed from the report's samples):

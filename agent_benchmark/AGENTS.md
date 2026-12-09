@@ -10,14 +10,23 @@ for the method. Derived from `does_lang_matter`; the Scala package is still `doe
 - For Scala 3 and ZIO code (writing or reviewing it), follow `zen-of-scala`.
 - For design, domain modeling, effects and testing strategy, follow `zen-of-james`.
 
+## MCP
+
+- The `sbta` server (this build's `./sbta --mcp`, stdio) is registered in `.mcp.json` (Claude Code) and
+  `.kiro/settings/mcp.json` (Kiro). Use its tools for sbt work (`compile`, `test`, `run`, `sbt-task`, …); in Claude
+  Code they're deferred, so load them with ToolSearch. Without them, fall back to `./sbta <command>`.
+
 ## Build, Test & Dev Workflow
 
-- Build with `./sbta` (sbt with an MCP mode, `./sbta --mcp`, if your client has it configured).
 - Working on zio-evals from source: list its checkout (`../../zio-evals`, the sibling of the easyracer checkout) in the gitignored `.local-deps` (sbt-local-deps), and the build uses its source instead of the release; list `../../zio-decisions` and `../../zio-acp` too to build those from source. The harness is the project `harness`, made current on load.
-- Validation: `./sbta 'Test/compile; testFull'`. It needs Docker (the tests start the eval daemon) and network access (Go modules), takes several minutes, and calls no model. Docker-backed specs are ignored when Docker is unavailable.
+- Validation (what CI runs, `.github/workflows/agent-benchmark.yaml`): `./sbta 'Test/compile; testFull'`. It needs Docker (the tests start the eval daemon) and network access (Go modules), takes several minutes, and calls no model. Docker-backed specs are ignored when Docker is unavailable.
 - Eval (paid: every arm runs Claude Code, and the graders call Claude or Jev): `./sbta -Deval.clients=go-stdlib -Deval.samples=1 run`. `-Deval.*` options are forwarded to the forked eval JVM (`build.sbt`) and documented in `Main.scala`. Never run it from CI or a maintenance routine.
 - README update from a report: `./sbta "runMain doeslangmatter.UpdateReadme <report.json>"`. It writes only arms with at least 5 samples (`Report.minSamplesForReadme`).
-- Follow a running eval's agent: `scripts/follow.sh` (newest `target/logs/<run>/*.jsonl`).
+- Trajectories are ATIF (zio-evals' `atif`, `TrajectoryFiles`): `Trajectories` writes each attempt's live (from its
+  Claude Code stream, `target/logs/<run>/*.jsonl`) to `target/trajectories/<run>/`, its recorded one when it ends, and
+  each sample's to `results/<run>/trajectories/`. Explore them with `./sbta inspector` (zio-evals' `TrajectoryInspector`,
+  http://127.0.0.1:8079, off soness's 8078; paths after the alias for other directories); `Timing.toolTime` reads
+  the tool calls' times from them. A running eval's attempts are there too, rewritten every few seconds.
 - Cheap paid smoke test of the agent path (Claude haiku in go-stdlib's image, about $0.07): `./sbta "Test/runMain doeslangmatter.SmokeMain"`.
 - Jev graders use `zio-decisions` (`typesafe.TypeSafe.live`). `TYPESAFE_API_KEY` can come from the gitignored `.env`, which sbt-dotenv passes to the forked test JVM; for `run`, export it in the shell.
 

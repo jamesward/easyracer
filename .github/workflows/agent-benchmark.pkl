@@ -1,0 +1,57 @@
+// pkl eval --format yaml -o agent-benchmark.yaml agent-benchmark.pkl
+
+amends "package://pkg.pkl-lang.org/github.com/jamesward/pklgha/pklgha@0.0.28#/GitHubAction.pkl"
+import "package://pkg.pkl-lang.org/github.com/jamesward/pklgha/pklgha@0.0.28#/GitHubAction.pkl"
+
+// agent_benchmark's offline suite: it reads the repository's RULES.md, verify.sh and client templates, and builds and
+// verifies a client in Docker (its own docker-in-docker daemon, on the runner's Docker). It calls no model.
+on {
+  local thesePaths = new Listing<String> {
+    "agent_benchmark/**"
+    "RULES.md"
+    ".github/scripts/verify.sh"
+    "go-stdlib/**"
+    ".github/workflows/agent-benchmark.yaml"
+  }
+
+  push {
+    branches {
+      "main"
+    }
+    paths = thesePaths
+  }
+  pull_request {
+    paths = thesePaths
+  }
+}
+
+concurrency {
+  group = "${{ github.workflow }}-${{ github.ref }}"
+  `cancel-in-progress` = true
+}
+
+jobs {
+  ["test"] = new GitHubAction.Job {
+    `runs-on` = "ubuntu-24.04"
+    steps {
+      GitHubAction.stepCheckout
+      (GitHubAction.Java.setupJava(null, "25", "sbt")) {
+        `with` {
+          ["cache-dependency-path"] = new Listing {
+            "agent_benchmark/*.sbt"
+            "agent_benchmark/project/build.properties"
+            "agent_benchmark/project/*.sbt"
+          }.toList().join("\n")
+        }
+      }
+      new {
+        run = "./sbta 'Test/compile; testFull'"
+        `working-directory` = "agent_benchmark"
+      }
+    }
+  }
+}
+
+output {
+  text = super.text.replaceFirst("\n", "\nname: agent-benchmark\n")
+}

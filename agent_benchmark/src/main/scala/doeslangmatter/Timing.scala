@@ -2,17 +2,12 @@ package doeslangmatter
 
 import com.jamesward.zio_evals.*
 import zio.*
-import zio.json.*
-import zio.json.ast.Json
-
-import java.time.Instant
 
 // Where an agent's time went, so network-dependent setup can be read apart
 // from the rest. Two measurements:
 //
-//   * tool time, from Claude Code's own session log in the workspace
-//     (~/.claude/projects/-workspace/*.jsonl, which timestamps each tool call
-//     and its result): time inside tools, by kind (build and dependencies,
+//   * tool time, from the attempts' ATIF trajectories (each tool call's time
+//     and its result's): time inside tools, by kind (build and dependencies,
 //     tests, running the client, docker, file tools, other). Model time is the
 //     agent's duration minus tool time (Report).
 //   * cold dependency fetch: after the run, the finished project's dependencies
@@ -21,42 +16,19 @@ import java.time.Instant
 //     this network, since the agent's own first build had to do it too.
 object Timing:
 
-  final case class ToolSpan(name: String, command: Option[String], startMs: Long, endMs: Long):
-    def durationMs: Long = math.max(0L, endMs - startMs)
-
-  // Tool spans from session-log lines: a tool_use block's message timestamp to
-  // its tool_result's. Duplicate lines (a resumed session repeats history) are
-  // collapsed by tool_use id.
-  def spans(lines: Iterator[String]): List[ToolSpan] =
-    final case class Use(name: String, command: Option[String], at: Long)
-    val (uses, results) = lines.flatMap(_.fromJson[Json.Obj].toOption).foldLeft((Map.empty[String, Use], Map.empty[String, Long])) {
-      case ((us, rs), line) =>
-        val at = line.get("timestamp").flatMap(_.asString).flatMap(t => scala.util.Try(Instant.parse(t).toEpochMilli).toOption)
-        val blocks = line.get("message").flatMap(_.asObject).flatMap(_.get("content")).flatMap(_.asArray).toList.flatten.flatMap(_.asObject)
-        at.fold((us, rs)) { ms =>
-          blocks.foldLeft((us, rs)) { case ((u, r), b) =>
-            b.get("type").flatMap(_.asString) match
-              case Some("tool_use") =>
-                val id   = b.get("id").flatMap(_.asString)
-                val name = b.get("name").flatMap(_.asString).getOrElse("?")
-                val cmd  = b.get("input").flatMap(_.asObject).flatMap(_.get("command")).flatMap(_.asString)
-                id.fold((u, r))(i => (if u.contains(i) then u else u.updated(i, Use(name, cmd, ms)), r))
-              case Some("tool_result") =>
-                b.get("tool_use_id").flatMap(_.asString).fold((u, r))(i => (u, if r.contains(i) then r else r.updated(i, ms)))
-              case _ => (u, r)
-          }
-        }
-    }
-    uses.toList.flatMap((id, u) => results.get(id).map(end => ToolSpan(u.name, u.command, u.at, end))).sortBy(_.startMs)
+  // A tool call's command, for a shell tool's call.
+  def command(span: ToolSpan): Option[String] = span.arguments.get("command").flatMap(_.asString)
 
   private val test  = """easyracer-verify|verify\.sh|\./test\.sh|\bgo\s+test\b|\bcargo\s+(?:test|nextest)\b|\bsbt\b[^|;&]*\btest|\bmvnw?\b[^|;&]*\b(?:test|verify|install)\b|\bgradlew?\b[^|;&]*\b(?:test|check)\b|\bnpm\s+(?:run\s+)?test\b|\b(?:vitest|jest|mocha)\b|\bnode\s+--test\b""".r
   private val run   = """\./run\.sh|\bgo\s+run\b|\bcargo\s+run\b|\bsbt\b[^|;&]*\brun|\bjava\s|\bnode\s|\bnpx\s+tsx\b|\btsx\s|\bexec:java\b""".r
   private val build = """\./build\.sh|\b(?:sbt|mvnw?|gradlew?|cargo|go|npm|npx|pnpm|yarn|tsc|javac|scala-cli|coursier|cs|rustup|jbang|mix|cabal|ghc|dotnet|swift|clojure|clj|elm|bundle|gem|pip|uv|opam|dune)\b""".r
   private val dock  = """\bdocker\b""".r
 
-  def category(span: ToolSpan): String = span.name match
+  def category(span: ToolSpan): String = category(span.name, command(span))
+
+  def category(tool: String, command: Option[String]): String = tool match
     case "Bash" =>
-      val c = span.command.getOrElse("")
+      val c = command.getOrElse("")
       if test.findFirstIn(c).isDefined then "test"
       else if run.findFirstIn(c).isDefined then "run"
       else if build.findFirstIn(c).isDefined then "build"
@@ -69,20 +41,26 @@ object Timing:
 
   // Union length of the spans (parallel tool calls count once).
   def unionMs(spans: List[ToolSpan]): Long =
-    spans.sortBy(_.startMs).foldLeft((0L, Long.MinValue)) { case ((total, end), s) =>
-      if s.endMs <= end then (total, end)
-      else (total + s.endMs - math.max(s.startMs, end), s.endMs)
+    spans.map(s => (s.start.toEpochMilli, s.end.toEpochMilli)).sorted.foldLeft((0L, Long.MinValue)) { case ((total, end), (s, e)) =>
+      if e <= end then (total, end)
+      else (total + e - math.max(s, end), e)
     }._1
 
-  def toolTime(ws: Workspace): Task[List[Measurement]] =
-    ws.run("cat /home/agent/.claude/projects/*/*.jsonl 2>/dev/null", 2.minutes).mapError(_.toThrowable).map { r =>
-      val ss = spans(r.stdout.linesIterator)
-      Measurement("time.tools", unionMs(ss).toDouble, s"${ss.size} tool calls") ::
-        categories.map { c =>
-          val in = ss.filter(category(_) == c)
-          Measurement(s"time.tools.$c", unionMs(in).toDouble, s"${in.size} calls")
-        }
-    }
+  // The sample's tool time over all its attempts, as measurements. An attempt whose spans can't be read adds none,
+  // and its error is in the `time.tools` note.
+  def toolTime(sample: WorkspaceSampleResult): List[Measurement] =
+    val read   = sample.attempts.map(a => a.trajectory.flatMap(ToolSpan.of).left.map(e => s"attempt ${a.attempt}: $e"))
+    val ss     = read.flatMap(_.toOption).flatten
+    val errors = read.flatMap(_.left.toOption)
+    Measurement("time.tools", unionMs(ss).toDouble, (s"${ss.size} tool calls" :: errors).mkString("; ")) ::
+      categories.map { c =>
+        val in = ss.filter(category(_) == c)
+        Measurement(s"time.tools.$c", unionMs(in).toDouble, s"${in.size} calls")
+      }
+
+  // The sample with its tool time measured.
+  def withToolTime(sample: WorkspaceSampleResult): WorkspaceSampleResult =
+    sample.copy(measurements = sample.measurements ++ toolTime(sample))
 
   // The build tool's dependency fetch for a project, by its build file.
   private val fetchScript =
