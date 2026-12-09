@@ -3,7 +3,9 @@ package doeslangmatter
 import com.jamesward.zio_evals.*
 import zio.*
 
-import java.nio.file.{Files, Path, Paths}
+import java.nio.channels.FileChannel
+import java.nio.file.{Files, Path, Paths, StandardOpenOption}
+import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 
 // The Docker daemon evals run on: a dedicated docker-in-docker daemon (see
@@ -203,7 +205,8 @@ object Dind:
   private def hostOk(args: String*): Task[String] =
     host(args*).flatMap(r =>
       if r.exitCode == 0 then ZIO.succeed(r.stdout.trim)
-      else ZIO.fail(RuntimeException(s"docker ${args.mkString(" ").take(200)} failed: ${r.stderr.trim.take(1000)}"))
+      // the end of stderr: the error follows any progress output (an image's pull)
+      else ZIO.fail(RuntimeException(s"docker ${args.mkString(" ").take(200)} failed: ${r.stderr.trim.takeRight(1500)}"))
     )
 
   private def responds(socket: String): UIO[Boolean] =
@@ -211,29 +214,57 @@ object Dind:
 
   def start: Task[EvalDocker] = defaultStateDir.flatMap(start)
 
-  // Specs share the daemon and start it concurrently; creating its containers must not race.
+  // A command in the daemon's container succeeds.
+  private def inside(command: String*): UIO[Boolean] =
+    HostProcess.run(List("docker", "exec", container) ++ command, 30.seconds).map(_.exitCode == 0).orElseSucceed(false)
+
+  // The daemon's socket, usable by this user. Its dockerd creates it as root: rootless Docker (a developer's machine)
+  // maps that root to the user, but rootful Docker (CI's runners) doesn't, so it's opened to all, in a state directory
+  // only the user can enter.
+  private def reachable(stateDir: Path, socket: String): Task[Unit] =
+    for
+      _ <- ZIO.attemptBlocking(Files.setPosixFilePermissions(stateDir, PosixFilePermissions.fromString("rwx------")))
+      _ <- inside("chmod", "666", "/run/dlm/docker.sock")
+      _ <- responds(socket).repeatUntil(identity).timeoutFail(RuntimeException(s"$socket does not respond"))(1.minute)
+    yield ()
+
+  // Specs share the daemon and start it concurrently, in this JVM and in others (sbt runs test suites in more than
+  // one); creating its containers must not race: one at a time here, and a file lock across processes.
   private val startLock: Semaphore = Unsafe.unsafe(unsafe => Semaphore.unsafe.make(1L)(using unsafe))
 
-  def start(stateDir: Path): Task[EvalDocker] = startLock.withPermit(startUnlocked(stateDir))
+  def start(stateDir: Path): Task[EvalDocker] =
+    startLock.withPermit(ZIO.scoped(processLock(stateDir) *> startUnlocked(stateDir)))
+
+  private def processLock(stateDir: Path): RIO[Scope, Unit] =
+    ZIO.acquireRelease(ZIO.attemptBlocking {
+      Files.createDirectories(stateDir)
+      val channel = FileChannel.open(stateDir.resolve("start.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
+      channel -> channel.lock()
+    })((channel, lock) => ZIO.attemptBlocking { lock.release(); channel.close() }.ignoreLogged).unit
 
   private def startUnlocked(stateDir: Path): Task[EvalDocker] =
     val socket = s"unix://${stateDir.toAbsolutePath}/docker.sock"
     for
       state   <- host("inspect", "-f", "{{.State.Running}} {{index .Config.Labels \"dlm.config\"}}", container)
       current  = state.exitCode == 0 && state.stdout.trim == s"true $configLabel"
-      ok      <- if current then responds(socket) else ZIO.succeed(false)
+      ok      <- if current then reachable(stateDir, socket).as(true).catchAllCause(c =>
+                   ZIO.logInfoCause(s"$container is running but $socket doesn't respond: starting it again", c).as(false))
+                 else ZIO.succeed(false)
       _       <- ZIO.unless(ok) {
                    for
                      _ <- ZIO.logInfo(s"starting $container ($image, config $configLabel), socket $socket")
                      _ <- host("rm", "-f", container)
                      _ <- ZIO.attemptBlocking(Files.createDirectories(stateDir))
+                     _ <- hostOk("pull", "-q", image)
                      _ <- hostOk(List("run", "-d", "--name", container, "--privileged", "--restart", "unless-stopped",
                             "--label", s"dlm.config=$configLabel",
                             "-e", "DOCKER_TLS_CERTDIR=",
                             "-v", s"$volume:/var/lib/docker",
                             "-v", s"${stateDir.toAbsolutePath}:/run/dlm",
-                            image) ++ daemonArgs*)
-                     _ <- responds(socket).repeatUntil(identity).timeoutFail(RuntimeException(s"$container did not come up"))(2.minutes)
+                            image) ++ daemonArgs*).tapError(_ =>
+                            host("logs", "--tail", "30", container).flatMap(l => ZIO.logWarning(s"$container's log: ${l.stdout}${l.stderr}")).ignore)
+                     _ <- inside("docker", "info").repeatUntil(identity).timeoutFail(RuntimeException(s"$container did not come up"))(2.minutes)
+                     _ <- reachable(stateDir, socket)
                    yield ()
                  }
       _       <- startDns(stateDir, socket)
