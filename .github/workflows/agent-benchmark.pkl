@@ -44,8 +44,10 @@ jobs {
           }.toList().join("\n")
         }
       }
+      // --server: sbt in this process. The thin client waits 300 s for a background server, and on a cold runner
+      // (sbt still downloading) that wasn't enough
       new {
-        run = "./sbta 'Test/compile; testFull'"
+        run = "./sbta --server -batch 'Test/compile; testFull'"
         `working-directory` = "agent_benchmark"
       }
     }

@@ -34,5 +34,5 @@ jobs:
           agent_benchmark/*.sbt
           agent_benchmark/project/build.properties
           agent_benchmark/project/*.sbt
-    - run: ./sbta 'Test/compile; testFull'
+    - run: ./sbta --server -batch 'Test/compile; testFull'
       working-directory: agent_benchmark
