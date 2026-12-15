@@ -22,10 +22,14 @@ Global / onLoad := (Global / onLoad).value.andThen(state => "project harness" ::
 
 libraryDependencies ++= Seq(
   "com.jamesward" %% "zio-evals"     % "0.6.0",
-  "com.jamesward" %% "zio-decisions" % "0.2.0",
+  "com.jamesward" %% "zio-decisions" % "0.2.1",
   // zio-evals' trajectory inspector (the `inspector` alias): a tool, so not on the eval's own classpath
   "com.jamesward" %% "zio-evals-inspector" % "0.6.0" % Test,
 )
+
+// zio-decisions publishes as semver-spec, where any 0.x change is a conflict; zio-evals still depends on 0.2.0.
+// Early-semver treats 0.2.x patches as compatible and still flags 0.3.
+libraryDependencySchemes += "com.jamesward" %% "zio-decisions" % VersionScheme.EarlySemVer
 
 libraryDependencies ++= Seq(
   "dev.zio" %% "zio"      % zioVersion,
