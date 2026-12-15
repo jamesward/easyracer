@@ -27,6 +27,10 @@ libraryDependencies ++= Seq(
   "com.jamesward" %% "zio-evals-inspector" % "0.5.0" % Test,
 )
 
+// zio-decisions publishes as semver-spec, where any 0.x change is a conflict; zio-evals still depends on 0.2.0.
+// Early-semver treats 0.2.x patches as compatible and still flags 0.3.
+libraryDependencySchemes += "com.jamesward" %% "zio-decisions" % VersionScheme.EarlySemVer
+
 libraryDependencies ++= Seq(
   "dev.zio" %% "zio"      % zioVersion,
   "dev.zio" %% "zio-http" % "3.12.0",
