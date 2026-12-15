@@ -21,10 +21,10 @@ lazy val harness = project in file(".")
 Global / onLoad := (Global / onLoad).value.andThen(state => "project harness" :: state)
 
 libraryDependencies ++= Seq(
-  "com.jamesward" %% "zio-evals"     % "0.5.0",
+  "com.jamesward" %% "zio-evals"     % "0.6.0",
   "com.jamesward" %% "zio-decisions" % "0.2.1",
   // zio-evals' trajectory inspector (the `inspector` alias): a tool, so not on the eval's own classpath
-  "com.jamesward" %% "zio-evals-inspector" % "0.5.0" % Test,
+  "com.jamesward" %% "zio-evals-inspector" % "0.6.0" % Test,
 )
 
 // zio-decisions publishes as semver-spec, where any 0.x change is a conflict; zio-evals still depends on 0.2.0.
@@ -61,7 +61,7 @@ Compile / run / envVars += "CLAUDE_CONFIG_DIR" -> (baseDirectory.value / "target
 // SkillsJars: extract agent Skills with `./sbt extractSkillsJars`
 skillsJarsOutputDir := Some(file(".kiro/skills"))
 
-libraryDependencies += "com.jamesward" % "skills" % "0.0.30" % Skills
+libraryDependencies += "com.jamesward" % "skills" % "0.0.33" % Skills
 
 // `run` is the eval.
 Compile / run / mainClass := Some("doeslangmatter.Main")
