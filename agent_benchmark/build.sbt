@@ -21,10 +21,10 @@ lazy val harness = project in file(".")
 Global / onLoad := (Global / onLoad).value.andThen(state => "project harness" :: state)
 
 libraryDependencies ++= Seq(
-  "com.jamesward" %% "zio-evals"     % "0.5.0",
+  "com.jamesward" %% "zio-evals"     % "0.6.0",
   "com.jamesward" %% "zio-decisions" % "0.2.0",
   // zio-evals' trajectory inspector (the `inspector` alias): a tool, so not on the eval's own classpath
-  "com.jamesward" %% "zio-evals-inspector" % "0.5.0" % Test,
+  "com.jamesward" %% "zio-evals-inspector" % "0.6.0" % Test,
 )
 
 libraryDependencies ++= Seq(
