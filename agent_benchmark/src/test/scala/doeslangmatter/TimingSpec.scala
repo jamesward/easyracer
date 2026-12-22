@@ -40,17 +40,18 @@ object TimingSpec extends ZIOSpecDefault:
   private val sample = WorkspaceSampleResult("go-stdlib-basic", "Go", "m", 1, true,
     List(attempt(1, first), attempt(2, second)), WorkspaceTotals.zero, Nil, None)
 
+  // In the order they started; calls that started together, in the order they finished.
   private val read  = sample.attempts.map(_.trajectory.flatMap(ToolSpan.of))
   private def spans = read.flatMap(_.toOption.toList.flatten)
 
   def spec = suite("Timing")(
     test("tool spans come from the trajectories' call and result times, unfinished ones dropped") {
-      assertTrue(read.forall(_.isRight), spans.map(_.durationMs) == List(30000L, 60000L, 2000L, 20000L))
+      assertTrue(read.forall(_.isRight), spans.map(_.durationMs) == List(30000L, 2000L, 60000L, 20000L))
     },
     test("commands are classified, and parallel calls count once in the union, over every attempt") {
       val tools = Timing.toolTime(sample).map(m => m.name -> m.value).toMap
       assertTrue(
-        spans.map(Timing.category) == List("build", "test", "files", "run"),
+        spans.map(Timing.category) == List("build", "files", "test", "run"),
         Timing.unionMs(spans) == 30000L + 60000L + 20000L,
         tools("time.tools") == (30000L + 60000L + 20000L).toDouble,
         tools("time.tools.files") == 2000.0,
