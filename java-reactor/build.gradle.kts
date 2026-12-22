@@ -9,7 +9,7 @@ java {
 }
 
 dependencies {
-    implementation("io.projectreactor.netty:reactor-netty-http:1.4.0")
+    implementation("io.projectreactor.netty:reactor-netty-http:1.4.1")
 }
 
 application {
