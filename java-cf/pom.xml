@@ -17,7 +17,7 @@
     <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
 
     <jspecify.version>1.0.1</jspecify.version>
-    <error-prone.version>2.53.0</error-prone.version>
+    <error-prone.version>2.54.0</error-prone.version>
     <nullaway.version>0.14.4</nullaway.version>
 
     <slf4j-bom.version>2.1.0-alpha1</slf4j-bom.version>
