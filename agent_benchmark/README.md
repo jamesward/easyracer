@@ -108,7 +108,7 @@ compete for the machine.
 
 Results go to `results/<timestamp>/`: `report.md`, `report.json` (every attempt's transcript, usage, and checks),
 one JSON per sample, `trajectories/` with each attempt as an [ATIF](https://github.com/harbor-framework/harbor/blob/main/rfcs/0001-trajectory-format.md)
-trajectory (`<arm>/<model>/sample-<n>-attempt-<k>.json`, zio-evals' `TrajectoryFiles`), and `workspaces/<arm>-<n>/`
+trajectory (`<arm>/<model>/sample-<n>-attempt-<k>.atif.jsonl`, zio-evals' `TrajectoryFiles`), and `workspaces/<arm>-<n>/`
 with each finished workspace. In `report.json` and the per-sample JSON, each attempt's transcript is its ATIF
 `trajectory`. Tool time (`time.tools`, by kind) comes from the trajectories' call and result times.
 

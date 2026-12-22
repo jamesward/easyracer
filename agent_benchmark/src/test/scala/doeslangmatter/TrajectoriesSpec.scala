@@ -1,7 +1,7 @@
 package doeslangmatter
 
 import com.jamesward.zio_evals.*
-import com.jamesward.zio_evals.atif.{Atif, Step}
+import com.jamesward.zio_evals.atif.Atif
 import zio.*
 import zio.test.*
 
@@ -33,9 +33,13 @@ object TrajectoriesSpec extends ZIOSpecDefault:
   private def stream(t: Trajectories, lines: List[String]): Task[Unit] =
     ZIO.attemptBlocking(Files.writeString(t.streamLog(arm, 1, 1), lines.mkString("\n"), StandardCharsets.UTF_8)).unit
 
+  // The file's one trajectory; decoding checks it against the ATIF spec.
   private def read(t: Trajectories) =
-    ZIO.attemptBlocking(Files.readString(t.live.resolve("go-stdlib-basic/claude-opus-5-5/sample-1-attempt-1.json")))
-      .flatMap(s => ZIO.fromEither(Atif.decode(s)).mapError(RuntimeException(_)))
+    ZIO.attemptBlocking(Files.readString(t.live.resolve("go-stdlib-basic/claude-opus-5-5/sample-1-attempt-1.atif.jsonl")))
+      .flatMap(s => ZIO.fromEither(Atif.decode(s).flatMap(_.trajectories match
+        case List(only) => Right(only)
+        case other      => Left(s"expected one trajectory, not ${other.size}")
+      )).mapError(RuntimeException(_)))
 
   def spec = suite("Trajectories")(
     test("a running attempt's stream is its live ATIF trajectory: the task, then the calls with their times") {
@@ -45,12 +49,12 @@ object TrajectoriesSpec extends ZIOSpecDefault:
         _         <- stream(t, running)
         _         <- t.refresh
         read      <- read(t)
-        calls      = read.steps.toList.collect { case a: Step.Agent => a.toolCalls.map(_.functionName) }.flatten
+        calls      = read.steps.flatMap(_.actions)
       yield assertTrue(
-        read.steps.head.message.asText == "Write the client",
-        calls == List("Bash"),
-        read.steps.forall(_.timestamp.nonEmpty),
-        read.violations.isEmpty,
+        TranscriptTrajectory.events(read.steps).map(_.prompt) == Right("Write the client"),
+        calls.map(_.name.value) == List("Bash"),
+        calls.forall(c => c.startTime.nonEmpty && c.endTime.nonEmpty),
+        read.steps.forall(_.startTime.nonEmpty),
       )
     },
     test("a finished attempt's trajectory, with its outcome, isn't replaced by its stream's") {
@@ -59,6 +63,7 @@ object TrajectoriesSpec extends ZIOSpecDefault:
         _         <- t.sampleStarted(arm, 1)
         _         <- stream(t, running)
         _         <- t.refresh
+        live      <- read(t)
         events     = List(TranscriptEvent.ToolCall("Bash", """{"command":"go build ./..."}"""), TranscriptEvent.AgentMessage("done"))
         attempt    = WorkspaceAttempt(1, "Write the client", "done", None, 1000L, WorkspaceTotals.zero,
                        Verification(List(CheckOutcome("scenarios", true, "all pass"))), 10L, events)
@@ -66,6 +71,9 @@ object TrajectoriesSpec extends ZIOSpecDefault:
         _         <- stream(t, running :+ running.last.replace("t1", "t2"))
         _         <- t.refresh
         read      <- read(t)
-      yield assertTrue(read.extra.exists(_.fields.exists(_._1 == "zio_evals")))
+      yield assertTrue(
+        TrajectoryFiles.outcome(read).map(_.flatMap(_.passed)) == Right(Some(true)),
+        read.id == live.id,
+      )
     },
   )

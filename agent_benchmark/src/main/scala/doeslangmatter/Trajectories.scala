@@ -11,7 +11,7 @@ import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
 // A run's attempts as ATIF trajectories, for zio-evals' trajectory inspector (`./sbta inspector`), in its layout
-// (`<arm>/<model>/sample-<n>-attempt-<k>.json`, TrajectoryFiles):
+// (`<arm>/<model>/sample-<n>-attempt-<k>.atif.jsonl`, TrajectoryFiles):
 //
 //   * live, under target/trajectories/<run>/: while an attempt runs, its Claude Code stream (the runner's
 //     streamLog, `<streams>/<arm>-<n>-attempt-<k>.jsonl`) is read again every few seconds and written as a
@@ -69,7 +69,7 @@ final class Trajectories private (
                }
     yield ()
 
-  private def liveTrajectory(file: Path, key: Key): Task[atif.Trajectory] =
+  private def liveTrajectory(file: Path, key: Key): Task[atif.TrajectoryEntry] =
     for
       text    <- ZIO.attemptBlocking(Files.readString(file, StandardCharsets.UTF_8))
       // When the stream was created: the attempt's start (a filesystem without creation times gives its last change).
@@ -77,12 +77,16 @@ final class Trajectories private (
       prompt  <- if key.attempt == 1 then ZIO.succeed(tasks.getOrElse(key.arm, ""))
                  else prompts.get.map(_.getOrElse(key, ""))
       parsed   = ClaudeStreamJson.parse(text, Some(started))
-      t       <- ZIO.fromEither(TranscriptTrajectory.trajectory(TranscriptTrajectory.agent(Some(model)), prompt, parsed.events, parsed.usage,
-                   parsed.timeline))
+      t       <- ZIO.fromEither(trajectoryId(key).flatMap(TranscriptTrajectory.trajectory(_, TranscriptTrajectory.agent(Some(model)), prompt,
+                   parsed.events, parsed.usage, parsed.timeline)))
                    .mapError(e => RuntimeException(s"$file: $e"))
     yield t
 
   private def path(key: Key): Path = TrajectoryFiles.attemptPath(key.arm, model, key.sample, key.attempt)
+
+  // The id TrajectoryFiles gives the attempt's recorded trajectory, so the live one it replaces has the same.
+  private def trajectoryId(key: Key): Either[String, atif.TrajectoryId] =
+    atif.TrajectoryId.from(path(key).toString.stripSuffix(TrajectoryFiles.Extension).replace('\\', '/'))
 
   private def write(dir: Path, result: WorkspaceSampleResult): UIO[Unit] =
     TrajectoryFiles.writeWorkspace(dir, List(result)).unit
