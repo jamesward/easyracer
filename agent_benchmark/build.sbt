@@ -21,10 +21,10 @@ lazy val harness = project in file(".")
 Global / onLoad := (Global / onLoad).value.andThen(state => "project harness" :: state)
 
 libraryDependencies ++= Seq(
-  "com.jamesward" %% "zio-evals"     % "0.6.0",
+  "com.jamesward" %% "zio-evals"     % "0.7.0",
   "com.jamesward" %% "zio-decisions" % "0.2.1",
   // zio-evals' trajectory inspector (the `inspector` alias): a tool, so not on the eval's own classpath
-  "com.jamesward" %% "zio-evals-inspector" % "0.6.0" % Test,
+  "com.jamesward" %% "zio-evals-inspector" % "0.7.0" % Test,
 )
 
 // zio-decisions publishes as semver-spec, where any 0.x change is a conflict; zio-evals still depends on 0.2.0.
