@@ -51,6 +51,24 @@ local function cachedSetupJava(dir: String, distribution: String?, javaVersion: 
 local function sbtSetupJava(dir: String, javaVersion: String?): GitHubAction.Step = cachedSetupJava(dir, null, javaVersion, "sbt")
 
 clients = new Mapping<String, Run> {
+  ["blood-stdlib"] = new {
+    steps {
+      GitHubAction.stepCheckout
+      new {
+        name = "Install lld"
+        run = "sudo apt-get install -y lld"
+      }
+      new {
+        uses = "anomalyco/blood/.github/actions/setup-blood@v0.0.19"
+        with {
+          ["working-directory"] = "blood-stdlib"
+        }
+      }
+    }
+    build = "blood pkg fetch && blood build -o easyracer"
+    run = "./easyracer"
+  }
+
   ["dotnet"] = new {
     steps {
       GitHubAction.stepCheckout

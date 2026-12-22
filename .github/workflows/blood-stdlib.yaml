@@ -1,0 +1,40 @@
+# Generated file. DO NOT EDIT.
+'on':
+  push:
+    branches:
+    - main
+    paths:
+    - blood-stdlib/**
+    - .github/workflows/blood-stdlib.yaml
+    - .github/scripts/verify.sh
+  pull_request:
+    paths:
+    - blood-stdlib/**
+    - .github/workflows/blood-stdlib.yaml
+    - .github/scripts/verify.sh
+  workflow_run:
+    workflows:
+    - scenario-server
+    types:
+    - completed
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    if: ${{ github.event.workflow_run == null || github.event.workflow_run.conclusion == 'success' }}
+    steps:
+    - uses: actions/checkout@v5
+    - name: Install lld
+      run: sudo apt-get install -y lld
+    - uses: anomalyco/blood/.github/actions/setup-blood@v0.0.19
+      with:
+        working-directory: blood-stdlib
+    - name: Build
+      run: blood pkg fetch && blood build -o easyracer
+    - name: Verify scenarios
+      run: ../.github/scripts/verify.sh ./easyracer
+    defaults:
+      run:
+        working-directory: blood-stdlib

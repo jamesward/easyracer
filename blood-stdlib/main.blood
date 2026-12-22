@@ -1,0 +1,79 @@
+namespace blood_stdlib
+
+// The entry point. The scenarios and URL assembly (`easyracer.url`) are in the `easyracer` package.
+priv fn run_scenario(n: u64, base: str, cfg: http.ClientReactorConfig) -> str
+    needs { http.Client, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks }
+    fails { http.ClientError, http.BadUrl, std.sys.IoError, std.tasks.Timeout, std.tasks.Cancelled }
+{
+    match n {
+        1 => easyracer.scenario1.run(base)?,
+        2 => easyracer.scenario2.run(base)?,
+        3 => easyracer.scenario3.run(base, cfg)?,
+        4 => easyracer.scenario4.run(base)?,
+        5 => easyracer.scenario5.run(base)?,
+        6 => easyracer.scenario6.run(base)?,
+        7 => easyracer.scenario7.run(base)?,
+        8 => easyracer.scenario8.run(base, cfg)?,
+        9 => easyracer.scenario9.run(base),
+        11 => easyracer.scenario11.run(base)?,
+        12 => easyracer.scenario12.run(base, cfg)?,
+        13 => easyracer.scenario13.run(base)?,
+        14 => easyracer.scenario14.run(base)?,
+        15 => easyracer.scenario15.run(base)?,
+        _ => "unknown scenario: $n",
+    }
+}
+
+priv fn write_line(s: str) -> u8 needs { std.sys.Stdio } {
+    match (try std.sys.Stdio.write_out(std.bytes.of_str("$s\n"))) {
+        .Ok(_) => 0
+        .Err(_) => 1
+    }
+}
+
+pub fn main() -> u8
+    needs { std.sys.Host }
+{
+    provide { http.DnsLookup, std.tasks.PoolTasks } {
+        let .Some(raw_n) = std.sys.Env.arg(0) else {
+            std.sys.Stdio.eprintln("usage: easyracer <1..15> [base-url]")
+            return 1
+        }
+        let parsed: Option<u64> = try { std.num.parse_u64(raw_n)? }
+        let .Some(n) = parsed else {
+            std.sys.Stdio.eprintln("invalid scenario: $raw_n")
+            return 1
+        }
+        if n < 1 || n > 15 {
+            std.sys.Stdio.eprintln("unknown scenario: $n (expected 1..15)")
+            return 1
+        }
+        let base = std.sys.Env.arg(1) ?? "http://localhost:8080"
+        let cfg = http.ClientReactorConfig.default()
+            .with_allow_http(true)
+            .with_allow_private_ips(true)
+            .with_max_idle_per_host(0)
+        provide { http.Client.Reactor(cfg) } {
+            if n == 10 {
+                return match easyracer.scenario10.run(base) {
+                    .Ok(out) => write_line(out)
+                    .Err(msg) => {
+                        std.sys.Stdio.eprintln("scenario 10 failed: $msg")
+                        1
+                    }
+                }
+            }
+            try {
+                let out = run_scenario(n, base, cfg)?
+                write_line(out)
+            } catch {
+                http.ClientError.Request { .. } => { std.sys.Stdio.eprintln("scenario $n failed: request error"); 1 }
+                http.ClientError.Response { .. } => { std.sys.Stdio.eprintln("scenario $n failed: response error"); 1 }
+                http.BadUrl { .. } => { std.sys.Stdio.eprintln("scenario $n failed: bad url"); 1 }
+                std.sys.IoError { .. } => { std.sys.Stdio.eprintln("scenario $n failed: io error"); 1 }
+                std.tasks.Timeout {} => { std.sys.Stdio.eprintln("scenario $n failed: timeout"); 1 }
+                std.tasks.Cancelled {} => { std.sys.Stdio.eprintln("scenario $n failed: cancelled"); 1 }
+            }
+        }
+    }
+}

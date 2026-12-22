@@ -1,0 +1,16 @@
+Package {
+    name: "blood_stdlib"
+    version: "0.1.0"
+    toolchain: "0.0.19"
+    entry: "blood_stdlib.main"
+    deps: [
+        // The scenarios: the Easy Racer example from the Blood repository, in a fork that packages it as a library.
+        Dep { name: "easyracer", source: .Git { url: "https://github.com/jamesward/blood", tag: "v0.0.19-easyracer", path: "examples/easyracer" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}
