@@ -6,7 +6,7 @@ scalaVersion := "3.10.1"
 
 libraryDependencies ++= Seq(
   "com.softwaremill.ox" %% "core" % "1.1.3",
-  "com.softwaremill.sttp.client3" %% "core" % "3.11.0",
+  "com.softwaremill.sttp.client3" %% "core" % "3.11.1",
 )
 
 fork := true
