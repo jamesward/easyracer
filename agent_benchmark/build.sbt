@@ -33,7 +33,7 @@ libraryDependencySchemes += "com.jamesward" %% "zio-decisions" % VersionScheme.E
 
 libraryDependencies ++= Seq(
   "dev.zio" %% "zio"      % zioVersion,
-  "dev.zio" %% "zio-http" % "3.12.0",
+  "dev.zio" %% "zio-http" % "3.12.1",
   "dev.zio" %% "zio-schema"            % "1.9.2",
   "dev.zio" %% "zio-json" % "1.1.3",
 
